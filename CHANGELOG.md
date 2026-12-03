@@ -4,6 +4,24 @@
 
 ---
 
+## [v1.3.0] - 2026-12-03
+
+### 新增与修复 (Added & Fixed)
+- **伪装 `.docx` 魔数探测与 LibreOffice 无头 PDF 兜底转换** (`sidecars/panel/lib.mjs`, `sidecars/panel/main.mjs`, `sidecars/panel/app.js`)：
+  - 新增 `inspectOfficeBuffer`、`isConvertibleDocxFallbackKind` 与 `findLibreOfficeExe`，基于文件头魔数、ZIP EOCD 与 OLE2 流特征精准区分标准 OOXML、PDF、加密 OLE2、伪装成 `.docx` 的旧版 `.doc` / RTF / HTML / MHTML / Word XML 及损坏文件；
+  - Sidecar 后端新增 `GET /api/file/docx-fallback-pdf` 接口与并发去重转换缓存，自动调用本机 LibreOffice 将兼容伪 `.docx` 转为高清 PDF 渲染（30 秒超时保护）；实际为 PDF 的文件无缝切换至 PDF.js 渲染；加密、损坏或无可用转换器时输出清晰中文提示并引导顶部「Word 打开」，彻底消除英文 `Can't find end of central directory` 报错弹窗；
+  - 修复 `ResizeObserver` 在 `.docx` 降级为 PDF 视图时未按当前实际视口调用 `fitCurrentToWidth()` 自适应宽度的细节问题。
+- **宿主内嵌 `iframe` 复用与参数控制协议** (`sidecars/panel/app.js`)：
+  - 新增 `qy-viewer:ready` / `qy-viewer:load` / `qy-viewer:clear` / `qy-viewer:ping` 跨窗口 `postMessage` 协议及 `watch=0`、`spreadsheet=client` URL/消息参数，支持宿主窗口复用常驻实例秒级切换文档。
+
+### 优化与性能 (Performance & Changed)
+- **Excel 大表边界裁剪、按需展开与服务端缓存** (`sidecars/panel/lib.mjs`, `sidecars/panel/main.mjs`, `sidecars/panel/app.js`, `sidecars/panel/styles.css`)：
+  - 新增 `trimWorksheetRange` 与 `renderWorksheetToHtml` 过滤空白格式化幽灵行列，默认首屏按单个 Sheet 渲染前 2,000 行并提供底栏「展开全部行」按钮按需加载；服务端新增 3 份工作簿 LRU 缓存与闲时预热；统一普通单元格 `pre-wrap` 自动换行与横向表头吸顶适配。
+- **PDF 多页尺寸异步分批校准** (`sidecars/panel/app.js`)：
+  - 新增 `resolveRemainingPdfPageSizes`，首屏立即渲染后在后台分批校准其余页尺寸以兼顾首屏响应与异形页排版准确。
+
+---
+
 ## [v1.2.2] - 2026-11-23
 
 ### 新增与优化 (Added & Fixed)

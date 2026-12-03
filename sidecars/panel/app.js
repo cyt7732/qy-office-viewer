@@ -10,17 +10,33 @@ const IS_MAC = /mac/i.test(CLIENT_PLATFORM);
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
+const DEFAULT_SHEET_MAX_ROWS = 2000;
+
 let currentFile = null;
 let currentZoom = 100;
 let isAutoFit = true;
 let currentDocNaturalWidth = 816;
 let currentPdfNaturalWidth = 595;
 let activeSheetName = null;
-let currentSheetsMap = {};
 let toastTimer = null;
 
-// Concurrency cancellation token (prevents interleaved/stale renders)
+const viewerOptions = {
+  watchEnabled: true,
+  spreadsheetMode: 'auto', // 'auto' | 'client'
+};
+
+const sheetState = {
+  mode: 'backend', // 'backend' | 'client'
+  filePath: null,
+  sheetNames: [],
+  cache: Object.create(null), // sheetName -> { html, totalRows, shownRows, truncated }
+  workbook: null,
+};
+
+// Concurrency cancellation tokens (prevent interleaved/stale renders & switches)
+let activeOpenSeq = 0;
 let activeRenderToken = 0;
+let activeSheetSwitchToken = 0;
 
 // URL & Query Routing State
 let lastKnownSearch = '';
@@ -85,14 +101,70 @@ async function callApi(path, { method = 'GET', body } = {}) {
   return data;
 }
 
+function parseBoolFlag(raw, defaultValue = true) {
+  if (raw === null || raw === undefined || raw === '') return defaultValue;
+  const v = String(raw).trim().toLowerCase();
+  if (v === '0' || v === 'false' || v === 'off' || v === 'no') return false;
+  if (v === '1' || v === 'true' || v === 'on' || v === 'yes') return true;
+  return defaultValue;
+}
+
 function getUrlParams() {
   try {
     const params = new URLSearchParams(window.location.search);
     const file = params.get('file') || params.get('path') || null;
     const timestamp = params.get('_t') || params.get('t') || null;
-    return { file, timestamp };
+    const watch = parseBoolFlag(params.get('watch'), true);
+    const spreadsheetRaw = (params.get('spreadsheet') || 'auto').trim().toLowerCase();
+    const spreadsheet = spreadsheetRaw === 'client' ? 'client' : 'auto';
+    return { file, timestamp, watch, spreadsheet };
   } catch {
-    return { file: null, timestamp: null };
+    return { file: null, timestamp: null, watch: true, spreadsheet: 'auto' };
+  }
+}
+
+function resetSheetState() {
+  activeSheetSwitchToken++;
+  sheetState.mode = 'backend';
+  sheetState.filePath = null;
+  sheetState.sheetNames = [];
+  sheetState.cache = Object.create(null);
+  sheetState.workbook = null;
+  activeSheetName = null;
+}
+
+function clearViewportDomOnly() {
+  const docxTarget = $('docx-render-target');
+  if (docxTarget) docxTarget.innerHTML = '';
+  const sheetTabs = $('sheet-tabs');
+  if (sheetTabs) sheetTabs.innerHTML = '';
+  const tableWrapper = $('xlsx-table-wrapper');
+  if (tableWrapper) tableWrapper.innerHTML = '';
+  const pdfContainer = $('pdf-pages-container');
+  if (pdfContainer) pdfContainer.innerHTML = '';
+  const textView = $('text-view');
+  if (textView) textView.textContent = '';
+}
+
+function clearDocumentView() {
+  activeOpenSeq++;
+  activeRenderToken++;
+  cleanupPdfState();
+  resetSheetState();
+  clearViewportDomOnly();
+  currentFile = null;
+  updateButtonsState(null);
+  updateMetaDisplay(null);
+  $('header-status').textContent = '就绪';
+  hideAllViewports();
+  $('zoom-controls').style.display = 'none';
+}
+
+function notifyHostReady() {
+  if (window.parent && window.parent !== window) {
+    try {
+      window.parent.postMessage({ type: 'qy-viewer:ready' }, '*');
+    } catch {}
   }
 }
 
@@ -246,12 +318,26 @@ function restoreScrollPosition(scrollEl, viewState) {
 // ---------------------------------------------------------------------------
 // Document Route & Synchronizer
 // ---------------------------------------------------------------------------
-async function syncWithUrl(force = false) {
-  const { file: urlFile } = getUrlParams();
-  lastKnownSearch = window.location.search || '';
+async function openDocumentByPath(
+  targetPath,
+  { force = false, watch, spreadsheet, clearBeforeLoad = false } = {}
+) {
+  if (watch !== undefined) {
+    viewerOptions.watchEnabled = Boolean(watch);
+    startAdaptiveHeartbeat();
+  }
+  if (spreadsheet !== undefined) {
+    viewerOptions.spreadsheetMode = spreadsheet === 'client' ? 'client' : 'auto';
+  }
 
-  if (!urlFile) {
-    if (!currentFile) {
+  const reqSeq = ++activeOpenSeq;
+
+  if (!targetPath) {
+    if (!currentFile || clearBeforeLoad) {
+      cleanupPdfState();
+      resetSheetState();
+      clearViewportDomOnly();
+      currentFile = null;
       showEmptyState(
         '未指定预览文档',
         '请在对话中点击文档胶囊打开，或将本地文件拖入此处'
@@ -263,22 +349,41 @@ async function syncWithUrl(force = false) {
     return;
   }
 
-  const isSameFile = currentFile && normPath(currentFile.path) === normPath(urlFile);
+  const prevFile = currentFile;
+  const isSameFile = Boolean(prevFile && normPath(prevFile.path) === normPath(targetPath));
+  const shouldClearImmediately = !isSameFile || (clearBeforeLoad && force);
+  const preserveViewState = isSameFile && !clearBeforeLoad ? captureViewState() : null;
+
+  if (shouldClearImmediately) {
+    activeRenderToken++;
+    cleanupPdfState();
+    resetSheetState();
+    clearViewportDomOnly();
+    currentFile = null;
+    updateButtonsState(null);
+    updateMetaDisplay(null);
+    showLoading(`正在载入 ${getBaseName(targetPath) || '文档'}...`);
+  }
 
   let meta = null;
   try {
-    meta = await callApi(`/api/file/meta?path=${encodeURIComponent(urlFile)}&_t=${Date.now()}`);
+    meta = await callApi(`/api/file/meta?path=${encodeURIComponent(targetPath)}&_t=${Date.now()}`);
   } catch (err) {
-    console.warn('[syncWithUrl] Meta query notice:', err);
+    console.warn('[openDocumentByPath] Meta query notice:', err);
   }
 
+  if (reqSeq !== activeOpenSeq) return;
+
   if (meta && meta.exists === false) {
-    showMissingFileState(urlFile, meta.candidates || []);
+    showMissingFileState(targetPath, meta.candidates || []);
     return;
   }
 
   if (meta && meta.allowed === false) {
+    activeRenderToken++;
     cleanupPdfState();
+    resetSheetState();
+    clearViewportDomOnly();
     currentFile = null;
     updateButtonsState(null);
     updateMetaDisplay(null);
@@ -288,36 +393,48 @@ async function syncWithUrl(force = false) {
   }
 
   if (isSameFile && !force) {
-    if (meta && currentFile.mtime && meta.mtime === currentFile.mtime && meta.size === currentFile.size) {
+    if (meta && prevFile.mtime && meta.mtime === prevFile.mtime && meta.size === prevFile.size) {
       return;
     }
   }
 
-  const effectivePath = meta?.path || urlFile;
+  const effectivePath = meta?.path || targetPath;
   const name = meta?.name || getBaseName(effectivePath);
   const ext = meta?.ext || (name.includes('.') ? '.' + name.split('.').pop().toLowerCase() : '');
 
-  let watchVersion = currentFile?.watchVersion ?? 0;
-  try {
-    const ws = await callApi(`/api/file/watch-state?path=${encodeURIComponent(effectivePath)}&_t=${Date.now()}`);
-    if (ws && typeof ws.version === 'number') watchVersion = ws.version;
-  } catch {
-    // ignore initial watch-state error
+  let watchVersion = prevFile?.watchVersion ?? 0;
+  if (typeof meta?.watchVersion === 'number') {
+    watchVersion = meta.watchVersion;
+  } else if (!viewerOptions.watchEnabled) {
+    watchVersion = 0;
+  } else {
+    try {
+      const ws = await callApi(`/api/file/watch-state?path=${encodeURIComponent(effectivePath)}&_t=${Date.now()}`);
+      if (reqSeq !== activeOpenSeq) return;
+      if (ws && typeof ws.version === 'number') watchVersion = ws.version;
+    } catch {
+      // ignore initial watch-state error
+    }
   }
 
   const fileInfo = {
     name,
     path: effectivePath,
-    originalRequestedPath: urlFile,
+    originalRequestedPath: targetPath,
     ext,
     size: meta?.size || 0,
     mtime: meta?.mtime || Date.now(),
     watchVersion,
   };
 
-  const preserveViewState = isSameFile ? captureViewState() : null;
   markUserActivity();
   await loadFile(fileInfo, { preserveViewState });
+}
+
+async function syncWithUrl(force = false) {
+  const { file: urlFile, watch, spreadsheet } = getUrlParams();
+  lastKnownSearch = window.location.search || '';
+  await openDocumentByPath(urlFile, { force, watch, spreadsheet });
 }
 
 async function reloadCurrentDocument(showToastNotice = true) {
@@ -334,10 +451,15 @@ async function reloadCurrentDocument(showToastNotice = true) {
     if (meta && meta.exists) {
       currentFile.size = meta.size;
       currentFile.mtime = meta.mtime;
+      if (typeof meta.watchVersion === 'number') {
+        currentFile.watchVersion = meta.watchVersion;
+      }
     }
-    const ws = await callApi(`/api/file/watch-state?path=${encodeURIComponent(currentFile.path)}&_t=${Date.now()}`);
-    if (ws && typeof ws.version === 'number') {
-      currentFile.watchVersion = ws.version;
+    if (viewerOptions.watchEnabled && typeof meta?.watchVersion !== 'number') {
+      const ws = await callApi(`/api/file/watch-state?path=${encodeURIComponent(currentFile.path)}&_t=${Date.now()}`);
+      if (ws && typeof ws.version === 'number') {
+        currentFile.watchVersion = ws.version;
+      }
     }
   } catch (err) {
     console.warn('[reloadCurrentDocument] meta fetch notice:', err);
@@ -357,6 +479,7 @@ function markUserActivity() {
 }
 
 async function checkAndReloadIfModified(force = false) {
+  if (!viewerOptions.watchEnabled) return;
   if (!currentFile || !currentFile.path || currentFile.isMemoryOnly) return;
   if (!force && document.hidden) return;
 
@@ -403,9 +526,13 @@ async function checkAndReloadIfModified(force = false) {
 
 function startAdaptiveHeartbeat() {
   if (heartbeatTimer) clearInterval(heartbeatTimer);
+  if (!viewerOptions.watchEnabled) {
+    heartbeatTimer = null;
+    return;
+  }
   let tick = 0;
   heartbeatTimer = setInterval(() => {
-    if (document.hidden || !currentFile || !currentFile.path || currentFile.isMemoryOnly) return;
+    if (!viewerOptions.watchEnabled || document.hidden || !currentFile || !currentFile.path || currentFile.isMemoryOnly) return;
     tick++;
     const idleSeconds = (Date.now() - lastActivityTime) / 1000;
     if (idleSeconds <= 30) {
@@ -425,6 +552,7 @@ async function loadFile(fileInfo, { preserveViewState = null } = {}) {
   const token = ++activeRenderToken;
 
   cleanupPdfState();
+  resetSheetState();
 
   currentFile = fileInfo;
   updateButtonsState(fileInfo);
@@ -506,31 +634,223 @@ function updateMetaDisplay(file) {
   $('file-meta-text').textContent = parts.filter(Boolean).join(' · ');
 }
 
-// ---------------------------------------------------------------------------
-// 1. DOCX Renderer
-// ---------------------------------------------------------------------------
-async function renderDocx(filePath, token, preserveViewState = null) {
-  await ensureDocxEngine();
-  if (token !== activeRenderToken) return;
-
+async function fetchRawArrayBuffer(filePath, fallbackErrMsg) {
   const res = await sidecar.fetch(`/api/file/raw?path=${encodeURIComponent(filePath)}&_t=${Date.now()}`);
-  if (token !== activeRenderToken) return;
-
   if (!res.ok) {
-    let errMsg = '无法读取文件内容 (文件可能不存在或无法访问)';
+    let errMsg = fallbackErrMsg || '无法读取文件内容 (文件可能不存在或无法访问)';
     try {
       const errJson = await res.json();
       if (errJson && errJson.error) errMsg = errJson.error;
     } catch {}
     throw new Error(errMsg);
   }
-  const arrayBuffer = await res.arrayBuffer();
-  if (token !== activeRenderToken) return;
-
-  await mountDocxBuffer(arrayBuffer, token, preserveViewState);
+  return res.arrayBuffer();
 }
 
-async function mountDocxBuffer(arrayBuffer, token, preserveViewState = null) {
+// ---------------------------------------------------------------------------
+// 1. DOCX Renderer
+// ---------------------------------------------------------------------------
+function containsUtf16LeAscii(bytes, ascii) {
+  if (!bytes || bytes.length < ascii.length * 2) return false;
+  const patternLen = ascii.length * 2;
+  const limit = bytes.length - patternLen;
+  outer: for (let i = 0; i <= limit; i++) {
+    for (let j = 0; j < ascii.length; j++) {
+      if (bytes[i + j * 2] !== ascii.charCodeAt(j) || bytes[i + j * 2 + 1] !== 0) {
+        continue outer;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function hasZipEndOfCentralDirectory(bytes) {
+  if (!bytes || bytes.length < 22) return false;
+  const minOffset = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minOffset; i--) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4B &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function inspectDocxBuffer(arrayBuffer) {
+  const bytes = arrayBuffer instanceof Uint8Array
+    ? arrayBuffer
+    : (arrayBuffer instanceof ArrayBuffer ? new Uint8Array(arrayBuffer) : new Uint8Array(0));
+
+  if (bytes.length === 0) {
+    return { kind: 'invalid_docx', realExt: '', label: '空文件或损坏文档' };
+  }
+
+  // %PDF-
+  if (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2D
+  ) {
+    return { kind: 'pdf', realExt: '.pdf', label: 'PDF 文档' };
+  }
+
+  // PK\x03\x04 + EOCD
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4B &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04 &&
+    hasZipEndOfCentralDirectory(bytes)
+  ) {
+    return { kind: 'ooxml_zip', realExt: '.docx', label: 'OOXML 文档' };
+  }
+
+  // OLE2 Compound File: D0 CF 11 E0 A1 B1 1A E1
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0xD0 &&
+    bytes[1] === 0xCF &&
+    bytes[2] === 0x11 &&
+    bytes[3] === 0xE0 &&
+    bytes[4] === 0xA1 &&
+    bytes[5] === 0xB1 &&
+    bytes[6] === 0x1A &&
+    bytes[7] === 0xE1
+  ) {
+    if (containsUtf16LeAscii(bytes, 'EncryptedPackage') || containsUtf16LeAscii(bytes, 'EncryptionInfo')) {
+      return { kind: 'ole2_encrypted', realExt: '.docx', label: '加密 Word 文档' };
+    }
+    if (containsUtf16LeAscii(bytes, 'WordDocument')) {
+      return { kind: 'ole2_doc', realExt: '.doc', label: '旧版 Word (.doc)' };
+    }
+    if (containsUtf16LeAscii(bytes, 'Workbook') || containsUtf16LeAscii(bytes, 'Book')) {
+      return { kind: 'ole2_xls', realExt: '.xls', label: '旧版 Excel (.xls)' };
+    }
+    if (containsUtf16LeAscii(bytes, 'PowerPoint Document')) {
+      return { kind: 'ole2_ppt', realExt: '.ppt', label: '旧版 PowerPoint (.ppt)' };
+    }
+    return { kind: 'ole2_other', realExt: '.doc', label: '旧版 Office 二进制文档' };
+  }
+
+  const headLen = Math.min(bytes.length, 2048);
+  const headText = new TextDecoder('utf-8', { fatal: false })
+    .decode(bytes.subarray(0, headLen))
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+    .toLowerCase();
+
+  if (headText.startsWith('{\\rtf')) {
+    return { kind: 'rtf', realExt: '.rtf', label: 'RTF 富文本文档' };
+  }
+  if (
+    headText.startsWith('mime-version:') ||
+    (headText.startsWith('from:') && headText.includes('multipart/related'))
+  ) {
+    return { kind: 'mhtml', realExt: '.mht', label: 'MHTML 网页文档' };
+  }
+  if (
+    headText.startsWith('<!doctype html') ||
+    headText.startsWith('<html') ||
+    headText.startsWith('<head') ||
+    headText.startsWith('<body') ||
+    headText.startsWith('<meta') ||
+    headText.slice(0, 512).includes('<html')
+  ) {
+    return { kind: 'html', realExt: '.html', label: 'HTML 网页文档' };
+  }
+  if (headText.startsWith('<?xml')) {
+    return { kind: 'word_xml', realExt: '.xml', label: 'Word XML 文档' };
+  }
+
+  return { kind: 'invalid_docx', realExt: '', label: '非标准 DOCX 文件' };
+}
+
+function isConvertibleDocxFallbackKind(kind) {
+  return (
+    kind === 'ole2_doc' ||
+    kind === 'ole2_other' ||
+    kind === 'rtf' ||
+    kind === 'html' ||
+    kind === 'mhtml' ||
+    kind === 'word_xml'
+  );
+}
+
+function formatDocxRenderError(err) {
+  const msg = String(err?.message || err || '');
+  if (/end of central directory|is this a zip file|corrupted zip/i.test(msg)) {
+    return new Error('该 .docx 文件压缩结构不完整或已损坏，请点击顶部「Word 打开」查看。');
+  }
+  return err instanceof Error ? err : new Error(msg || 'Word 文档渲染失败');
+}
+
+async function renderDocx(filePath, token, preserveViewState = null) {
+  const arrayBuffer = await fetchRawArrayBuffer(filePath, '无法读取文件内容 (文件可能不存在或无法访问)');
+  if (token !== activeRenderToken) return;
+
+  await mountDocxBuffer(arrayBuffer, token, preserveViewState, { filePath });
+}
+
+async function mountDocxBuffer(arrayBuffer, token, preserveViewState = null, { filePath = null } = {}) {
+  const info = inspectDocxBuffer(arrayBuffer);
+
+  if (info.kind === 'pdf') {
+    await mountPdfBuffer(arrayBuffer, token, preserveViewState);
+    return;
+  }
+
+  if (info.kind === 'ole2_encrypted') {
+    showEmptyState(
+      '该 Word 文档已加密或受密码保护，无法直接预览',
+      '请点击顶部「Word 打开」输入密码查看。'
+    );
+    return;
+  }
+
+  if (isConvertibleDocxFallbackKind(info.kind)) {
+    if (filePath) {
+      showLoading(`检测到该 .docx 实际为${info.label}，正在转换版式预览...`);
+      try {
+        const res = await sidecar.fetch(`/api/file/docx-fallback-pdf?path=${encodeURIComponent(filePath)}&_t=${Date.now()}`);
+        if (token !== activeRenderToken) return;
+
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && contentType.includes('application/pdf')) {
+          const pdfBuf = await res.arrayBuffer();
+          if (token !== activeRenderToken) return;
+          await mountPdfBuffer(pdfBuf, token, preserveViewState);
+          return;
+        }
+      } catch (fallbackErr) {
+        console.warn('[mountDocxBuffer] Fallback PDF conversion unavailable:', fallbackErr);
+      }
+      if (token !== activeRenderToken) return;
+    }
+
+    showEmptyState(
+      `该文件虽以 .docx 命名，但实际为${info.label}格式`,
+      '无法使用 docx 引擎直接解析，请点击顶部「Word 打开」在本地 Word / WPS 中查看。'
+    );
+    return;
+  }
+
+  if (info.kind !== 'ooxml_zip') {
+    showEmptyState(
+      '该 .docx 文件格式异常或内容不完整',
+      '文件内容不是标准的 OOXML (.docx) 压缩包，请点击顶部「Word 打开」尝试查看。'
+    );
+    return;
+  }
+
   await ensureDocxEngine();
   if (token !== activeRenderToken) return;
 
@@ -541,17 +861,21 @@ async function mountDocxBuffer(arrayBuffer, token, preserveViewState = null) {
   const container = $('docx-render-target');
   container.innerHTML = '';
 
-  await window.docx.renderAsync(arrayBuffer, container, null, {
-    inWrapper: true,
-    ignoreWidth: false,
-    ignoreHeight: true,
-    renderHeaders: true,
-    renderFooters: true,
-    renderFootnotes: true,
-    renderEndnotes: true,
-    useBase64URL: true,
-    experimental: true,
-  });
+  try {
+    await window.docx.renderAsync(arrayBuffer, container, null, {
+      inWrapper: true,
+      ignoreWidth: false,
+      ignoreHeight: true,
+      renderHeaders: true,
+      renderFooters: true,
+      renderFootnotes: true,
+      renderEndnotes: true,
+      useBase64URL: true,
+      experimental: true,
+    });
+  } catch (err) {
+    throw formatDocxRenderError(err);
+  }
 
   if (token !== activeRenderToken) return;
 
@@ -731,64 +1055,176 @@ function applyDocxZoom(scale) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Spreadsheet Renderer (Backend Lossless + Client Fallback + Sticky Header)
+// 2. Spreadsheet Renderer (Backend Lossless + Client Lazy Per-Sheet + Trimmed)
 // ---------------------------------------------------------------------------
-async function renderSpreadsheet(filePath, ext, token, preserveViewState = null) {
-  try {
-    const res = await callApi(`/api/file/spreadsheet?path=${encodeURIComponent(filePath)}&_t=${Date.now()}`);
-    if (token !== activeRenderToken) return;
+function hasCellDisplayContent(cell) {
+  if (!cell || cell.t === 'z') return false;
+  if (cell.w !== undefined && String(cell.w).trim() !== '') return true;
+  if (cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== '') return true;
+  if (cell.f !== undefined && String(cell.f).trim() !== '') return true;
+  return false;
+}
 
-    if (!res || !res.ok) {
-      throw new Error((res && res.error) || '服务端解析表格失败');
+function trimWorksheetRange(ws, xlsxUtils) {
+  if (!ws || !ws['!ref'] || !xlsxUtils) return null;
+
+  const orig = xlsxUtils.decode_range(ws['!ref']);
+  let minR = Infinity;
+  let maxR = -1;
+  let minC = Infinity;
+  let maxC = -1;
+
+  for (const key of Object.keys(ws)) {
+    if (!key || key.charCodeAt(0) === 33) continue; // skip '!' metadata keys
+    if (!/^[A-Z]+\d+$/i.test(key)) continue;
+    if (!hasCellDisplayContent(ws[key])) continue;
+
+    const pos = xlsxUtils.decode_cell(key);
+    if (pos.r < minR) minR = pos.r;
+    if (pos.r > maxR) maxR = pos.r;
+    if (pos.c < minC) minC = pos.c;
+    if (pos.c > maxC) maxC = pos.c;
+  }
+
+  if (minR === Infinity) return null;
+
+  if (Array.isArray(ws['!merges'])) {
+    for (const m of ws['!merges']) {
+      if (!m || !m.s || !m.e) continue;
+      if (m.s.r < minR || m.s.r > maxR || m.s.c < minC || m.s.c > maxC) continue;
+      if ((m.e.r - m.s.r) > 200 || (m.e.c - m.s.c) > 50) continue;
+      const startAddr = xlsxUtils.encode_cell(m.s);
+      if (!hasCellDisplayContent(ws[startAddr])) continue;
+      maxR = Math.max(maxR, Math.min(m.e.r, orig.e.r));
+      maxC = Math.max(maxC, Math.min(m.e.c, orig.e.c));
     }
+  }
 
-    mountSpreadsheetView(
-      res.sheetNames || [],
-      res.sheets || {},
-      preserveViewState?.activeSheetName || null,
-      preserveViewState
-    );
-  } catch (backendErr) {
-    if (token !== activeRenderToken) return;
-    console.warn('[renderSpreadsheet] Backend parse failed, trying client fallback:', backendErr);
+  return {
+    s: { r: minR, c: minC },
+    e: { r: maxR, c: maxC },
+  };
+}
 
-    await ensureXlsxEngine();
-    if (token !== activeRenderToken) return;
+function renderWorksheetToHtml(ws, xlsxUtils, { maxRows = DEFAULT_SHEET_MAX_ROWS } = {}) {
+  const trimmed = trimWorksheetRange(ws, xlsxUtils);
+  if (!trimmed) {
+    return { html: '', totalRows: 0, shownRows: 0, truncated: false };
+  }
 
-    const rawRes = await sidecar.fetch(`/api/file/raw?path=${encodeURIComponent(filePath)}&_t=${Date.now()}`);
-    if (token !== activeRenderToken) return;
-    if (!rawRes.ok) throw new Error('无法读取表格原始数据');
+  const totalRows = trimmed.e.r - trimmed.s.r + 1;
+  const endR = (maxRows > 0 && totalRows > maxRows)
+    ? (trimmed.s.r + maxRows - 1)
+    : trimmed.e.r;
+  const shownRows = endR - trimmed.s.r + 1;
+  const truncated = shownRows < totalRows;
 
-    const arrayBuffer = await rawRes.arrayBuffer();
+  const viewWs = { ...ws };
+  viewWs['!ref'] = xlsxUtils.encode_range({
+    s: trimmed.s,
+    e: { r: endR, c: trimmed.e.c },
+  });
+
+  if (Array.isArray(ws['!merges'])) {
+    viewWs['!merges'] = ws['!merges']
+      .filter((m) => (
+        m && m.s && m.e &&
+        m.s.r >= trimmed.s.r && m.s.r <= endR &&
+        m.s.c >= trimmed.s.c && m.s.c <= trimmed.e.c
+      ))
+      .map((m) => ({
+        s: { r: m.s.r, c: m.s.c },
+        e: { r: Math.min(m.e.r, endR), c: Math.min(m.e.c, trimmed.e.c) },
+      }));
+  }
+
+  const html = xlsxUtils.sheet_to_html(viewWs, {
+    header: '',
+    footer: '',
+    id: 'sheet-table',
+    editable: false,
+  });
+
+  return { html, totalRows, shownRows, truncated };
+}
+
+async function mountClientWorkbook(wb, filePath, preferredSheetName = null, preserveViewState = null, token = activeRenderToken) {
+  sheetState.mode = 'client';
+  sheetState.filePath = filePath || null;
+  sheetState.sheetNames = wb?.SheetNames || [];
+  sheetState.workbook = wb || null;
+  sheetState.cache = Object.create(null);
+
+  const targetSheet = (preferredSheetName && sheetState.sheetNames.includes(preferredSheetName))
+    ? preferredSheetName
+    : (sheetState.sheetNames[0] || null);
+
+  await mountSpreadsheetView(sheetState.sheetNames, targetSheet, preserveViewState, token);
+}
+
+async function renderSpreadsheet(filePath, ext, token, preserveViewState = null) {
+  const preferredSheet = preserveViewState?.activeSheetName || null;
+
+  const runClientSpreadsheet = async () => {
+    const [, arrayBuffer] = await Promise.all([
+      ensureXlsxEngine(),
+      fetchRawArrayBuffer(filePath, '无法读取表格原始数据'),
+    ]);
     if (token !== activeRenderToken) return;
 
     const wb = ext === '.csv'
       ? window.XLSX.read(decodeTextBuffer(arrayBuffer), { type: 'string' })
       : window.XLSX.read(new Uint8Array(arrayBuffer), { type: 'array' });
 
-    const { sheetNames, sheetsMap } = extractSheetsMapFromWorkbook(wb);
-    mountSpreadsheetView(sheetNames, sheetsMap, preserveViewState?.activeSheetName || null, preserveViewState);
-  }
-}
+    await mountClientWorkbook(wb, filePath, preferredSheet, preserveViewState, token);
+  };
 
-function extractSheetsMapFromWorkbook(wb) {
-  const sheetNames = wb.SheetNames || [];
-  const sheetsMap = {};
-  for (const sname of sheetNames) {
-    const ws = wb.Sheets[sname];
-    if (ws) {
-      sheetsMap[sname] = window.XLSX.utils.sheet_to_html(ws, {
-        header: '',
-        footer: '',
-        id: 'sheet-table',
-        editable: false,
-      });
+  if (viewerOptions.spreadsheetMode === 'client') {
+    await runClientSpreadsheet();
+    return;
+  }
+
+  try {
+    const sheetParam = preferredSheet ? `&sheet=${encodeURIComponent(preferredSheet)}` : '';
+    const res = await callApi(`/api/file/spreadsheet?path=${encodeURIComponent(filePath)}${sheetParam}&_t=${Date.now()}`);
+    if (token !== activeRenderToken) return;
+
+    if (!res || !res.ok) {
+      throw new Error((res && res.error) || '服务端解析表格失败');
     }
+
+    const sheetNames = res.sheetNames || [];
+    sheetState.mode = 'backend';
+    sheetState.filePath = filePath;
+    sheetState.sheetNames = sheetNames;
+    sheetState.workbook = null;
+    sheetState.cache = Object.create(null);
+
+    if (res.sheets && typeof res.sheets === 'object') {
+      for (const [sname, html] of Object.entries(res.sheets)) {
+        const meta = res.sheetMeta?.[sname] || {};
+        sheetState.cache[sname] = {
+          html: html || '',
+          totalRows: Number(meta.totalRows || 0),
+          shownRows: Number(meta.shownRows || 0),
+          truncated: Boolean(meta.truncated),
+        };
+      }
+    }
+
+    const targetSheet = (res.activeSheet && sheetNames.includes(res.activeSheet))
+      ? res.activeSheet
+      : ((preferredSheet && sheetNames.includes(preferredSheet)) ? preferredSheet : (sheetNames[0] || null));
+
+    await mountSpreadsheetView(sheetNames, targetSheet, preserveViewState, token);
+  } catch (backendErr) {
+    if (token !== activeRenderToken) return;
+    console.warn('[renderSpreadsheet] Backend parse failed, trying client fallback:', backendErr);
+    await runClientSpreadsheet();
   }
-  return { sheetNames, sheetsMap };
 }
 
-function mountSpreadsheetView(sheetNames, sheetsMap, preferredSheetName = null, preserveViewState = null) {
+async function mountSpreadsheetView(sheetNames, preferredSheetName = null, preserveViewState = null, token = activeRenderToken) {
   hideAllViewports();
   $('xlsx-wrapper').style.display = 'flex';
   $('zoom-controls').style.display = 'none';
@@ -797,13 +1233,11 @@ function mountSpreadsheetView(sheetNames, sheetsMap, preferredSheetName = null, 
   tabsContainer.innerHTML = '';
 
   if (!sheetNames || sheetNames.length === 0) {
-    currentSheetsMap = {};
     activeSheetName = null;
     $('xlsx-table-wrapper').innerHTML = '<div style="padding:20px;text-align:center;">工作簿为空</div>';
     return;
   }
 
-  currentSheetsMap = sheetsMap || {};
   const targetSheet = (preferredSheetName && sheetNames.includes(preferredSheetName))
     ? preferredSheetName
     : sheetNames[0];
@@ -820,7 +1254,8 @@ function mountSpreadsheetView(sheetNames, sheetsMap, preferredSheetName = null, 
     tabsContainer.appendChild(tab);
   });
 
-  renderSheetTable(targetSheet);
+  await renderSheetTable(targetSheet, { token });
+  if (token !== activeRenderToken) return;
 
   if (preserveViewState) {
     restoreScrollPosition($('xlsx-table-wrapper'), preserveViewState);
@@ -856,21 +1291,101 @@ function promoteFirstRowToThead(table) {
   table.insertBefore(thead, table.firstChild);
 }
 
-function renderSheetTable(sheetName) {
+async function fetchOrBuildSheetEntry(sheetName, { loadFull = false, token = activeRenderToken, switchToken } = {}) {
+  const existing = sheetState.cache[sheetName];
+  if (existing && (!loadFull || !existing.truncated)) {
+    return existing;
+  }
+
+  const maxRows = loadFull ? 0 : DEFAULT_SHEET_MAX_ROWS;
+  if (sheetState.mode === 'client') {
+    const ws = sheetState.workbook?.Sheets?.[sheetName];
+    const rendered = ws
+      ? renderWorksheetToHtml(ws, window.XLSX.utils, { maxRows })
+      : { html: '', totalRows: 0, shownRows: 0, truncated: false };
+    sheetState.cache[sheetName] = rendered;
+    return rendered;
+  }
+
+  if (!sheetState.filePath) {
+    return { html: '', totalRows: 0, shownRows: 0, truncated: false };
+  }
+
+  const fullParam = loadFull ? '&full=1' : '';
+  const res = await callApi(
+    `/api/file/spreadsheet?path=${encodeURIComponent(sheetState.filePath)}&sheet=${encodeURIComponent(sheetName)}${fullParam}&_t=${Date.now()}`
+  );
+  if (token !== activeRenderToken || switchToken !== activeSheetSwitchToken) {
+    return null;
+  }
+  if (!res || !res.ok) {
+    throw new Error((res && res.error) || '加载工作表失败');
+  }
+
+  const meta = res.sheetMeta?.[sheetName] || {};
+  const rendered = {
+    html: res.sheets?.[sheetName] || '',
+    totalRows: Number(meta.totalRows || 0),
+    shownRows: Number(meta.shownRows || 0),
+    truncated: Boolean(meta.truncated),
+  };
+  sheetState.cache[sheetName] = rendered;
+  return rendered;
+}
+
+async function renderSheetTable(sheetName, { loadFull = false, token = activeRenderToken } = {}) {
+  if (!sheetName) return;
+  const switchToken = ++activeSheetSwitchToken;
   activeSheetName = sheetName;
-  const html = currentSheetsMap[sheetName] || '';
+
   const tableContainer = $('xlsx-table-wrapper');
-  tableContainer.innerHTML = html;
+  let entry = sheetState.cache[sheetName];
+  if (!entry || (loadFull && entry.truncated)) {
+    if (!entry) {
+      tableContainer.innerHTML = '<div style="padding:20px;text-align:center;color:#64748b;font-size:12px;">正在加载工作表...</div>';
+    }
+    try {
+      entry = await fetchOrBuildSheetEntry(sheetName, { loadFull, token, switchToken });
+    } catch (err) {
+      if (token === activeRenderToken && switchToken === activeSheetSwitchToken) {
+        tableContainer.innerHTML = `<div style="padding:20px;text-align:center;color:#dc2626;font-size:12px;">工作表加载失败：${err.message}</div>`;
+      }
+      return;
+    }
+    if (!entry || token !== activeRenderToken || switchToken !== activeSheetSwitchToken) {
+      return;
+    }
+  }
+
+  tableContainer.innerHTML = entry.html || '<div style="padding:20px;text-align:center;color:#64748b;">当前工作表为空</div>';
   const table = tableContainer.querySelector('table');
   if (table) {
     table.className = 'sheet-table';
     promoteFirstRowToThead(table);
-    table.querySelectorAll('td').forEach((td) => {
-      if (td.textContent.includes('\n') || td.textContent.length > 40) {
-        td.classList.add('multiline-cell');
-      }
-    });
   }
+
+  if (entry.truncated) {
+    const bar = document.createElement('div');
+    bar.className = 'sheet-truncate-bar';
+
+    const info = document.createElement('span');
+    info.textContent = `当前已展示前 ${entry.shownRows.toLocaleString()} 行（共 ${entry.totalRows.toLocaleString()} 行），其余行已延迟以保持流畅`;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sheet-expand-btn';
+    btn.textContent = '展开全部行';
+    btn.addEventListener('click', () => {
+      btn.disabled = true;
+      btn.textContent = '正在展开...';
+      renderSheetTable(sheetName, { loadFull: true });
+    });
+
+    bar.appendChild(info);
+    bar.appendChild(btn);
+    tableContainer.appendChild(bar);
+  }
+
   tableContainer.scrollTop = 0;
   tableContainer.scrollLeft = 0;
 }
@@ -928,24 +1443,63 @@ function cleanupPdfState() {
 }
 
 async function renderPdf(filePath, token, preserveViewState = null) {
-  await ensurePdfEngine();
-  if (token !== activeRenderToken) return;
-
-  const res = await sidecar.fetch(`/api/file/raw?path=${encodeURIComponent(filePath)}&_t=${Date.now()}`);
-  if (token !== activeRenderToken) return;
-
-  if (!res.ok) {
-    let errMsg = '无法读取 PDF 文件数据 (文件可能不存在或无法访问)';
-    try {
-      const errJson = await res.json();
-      if (errJson && errJson.error) errMsg = errJson.error;
-    } catch {}
-    throw new Error(errMsg);
-  }
-  const arrayBuffer = await res.arrayBuffer();
+  const [, arrayBuffer] = await Promise.all([
+    ensurePdfEngine(),
+    fetchRawArrayBuffer(filePath, '无法读取 PDF 文件数据 (文件可能不存在或无法访问)'),
+  ]);
   if (token !== activeRenderToken) return;
 
   await mountPdfBuffer(arrayBuffer, token, preserveViewState);
+}
+
+function syncPdfPageDimensions(pageMeta, vp1, token) {
+  if (!pageMeta || !vp1) return;
+  const changed =
+    Math.abs(pageMeta.baseWidth - vp1.width) > 0.5 ||
+    Math.abs(pageMeta.baseHeight - vp1.height) > 0.5;
+  pageMeta.baseWidth = vp1.width;
+  pageMeta.baseHeight = vp1.height;
+  pageMeta.sizeResolved = true;
+
+  if (changed) {
+    const scale = pdfState.scale || 1.0;
+    pageMeta.card.style.width = `${Math.max(1, Math.floor(vp1.width * scale))}px`;
+    pageMeta.card.style.height = `${Math.max(1, Math.floor(vp1.height * scale))}px`;
+    if (pageMeta.renderedScale !== null) {
+      pageMeta.renderedScale = null;
+      if (pdfState.visiblePages.has(pageMeta.pageNum)) {
+        renderPdfPage(pageMeta, token);
+      }
+    }
+  }
+}
+
+async function resolveRemainingPdfPageSizes(pdfDoc, pages, token) {
+  const BATCH = 6;
+  for (let start = 2; start <= pages.length; start += BATCH) {
+    if (token !== activeRenderToken || pdfState.doc !== pdfDoc) return;
+    const batchNums = [];
+    for (let p = start; p < start + BATCH && p <= pages.length; p++) {
+      batchNums.push(p);
+    }
+
+    const settled = await Promise.all(
+      batchNums.map((pageNum) =>
+        pdfDoc.getPage(pageNum)
+          .then((page) => ({ pageNum, page }))
+          .catch(() => null)
+      )
+    );
+    if (token !== activeRenderToken || pdfState.doc !== pdfDoc) return;
+
+    for (const item of settled) {
+      if (!item) continue;
+      const meta = pages[item.pageNum - 1];
+      if (!meta || meta.sizeResolved) continue;
+      const vp1 = item.page.getViewport({ scale: 1.0 });
+      syncPdfPageDimensions(meta, vp1, token);
+    }
+  }
 }
 
 async function mountPdfBuffer(arrayBuffer, token, preserveViewState = null) {
@@ -981,7 +1535,9 @@ async function mountPdfBuffer(arrayBuffer, token, preserveViewState = null) {
   if (token !== activeRenderToken) return;
 
   const firstViewport = firstPage.getViewport({ scale: 1.0 });
-  currentPdfNaturalWidth = firstViewport.width || 595;
+  const baseW = firstViewport.width || 595;
+  const baseH = firstViewport.height || 842;
+  currentPdfNaturalWidth = baseW;
 
   const pdfWrapper = $('pdf-wrapper');
   const availableWidth = (pdfWrapper.clientWidth || $('viewport-container').clientWidth) - 24;
@@ -1001,17 +1557,17 @@ async function mountPdfBuffer(arrayBuffer, token, preserveViewState = null) {
   currentZoom = Math.round(initialScale * 100);
   $('zoom-label').textContent = `${currentZoom}%`;
 
+  const initW = Math.max(1, Math.floor(baseW * initialScale));
+  const initH = Math.max(1, Math.floor(baseH * initialScale));
+  const frag = document.createDocumentFragment();
   const pages = [];
-  for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-    const page = pageNum === 1 ? firstPage : await pdfDoc.getPage(pageNum);
-    if (token !== activeRenderToken) return;
 
-    const vp1 = page.getViewport({ scale: 1.0 });
+  for (let pageNum = 1; pageNum <= numPages; pageNum++) {
     const card = document.createElement('div');
     card.className = 'pdf-page-card';
     card.setAttribute('data-page-number', String(pageNum));
-    card.style.width = `${Math.max(1, Math.floor(vp1.width * initialScale))}px`;
-    card.style.height = `${Math.max(1, Math.floor(vp1.height * initialScale))}px`;
+    card.style.width = `${initW}px`;
+    card.style.height = `${initH}px`;
 
     const canvas = document.createElement('canvas');
     canvas.className = 'pdf-page-canvas';
@@ -1026,15 +1582,16 @@ async function mountPdfBuffer(arrayBuffer, token, preserveViewState = null) {
     card.appendChild(canvas);
     card.appendChild(textLayer);
     card.appendChild(badge);
-    container.appendChild(card);
+    frag.appendChild(card);
 
     pages.push({
       pageNum,
       card,
       canvas,
       textLayer,
-      baseWidth: vp1.width,
-      baseHeight: vp1.height,
+      baseWidth: baseW,
+      baseHeight: baseH,
+      sizeResolved: pageNum === 1,
       renderTask: null,
       textTask: null,
       renderedScale: null,
@@ -1042,6 +1599,7 @@ async function mountPdfBuffer(arrayBuffer, token, preserveViewState = null) {
     });
   }
 
+  container.appendChild(frag);
   pdfState.pages = pages;
 
   if (preserveViewState) {
@@ -1079,6 +1637,16 @@ async function mountPdfBuffer(arrayBuffer, token, preserveViewState = null) {
   for (const meta of pages) {
     observer.observe(meta.card);
   }
+
+  // Immediately render page 1 (or first visible fallback) without waiting for observer callback
+  if (pages.length > 0 && !preserveViewState) {
+    pdfState.visiblePages.add(1);
+    renderPdfPage(pages[0], token);
+  }
+
+  if (numPages > 1) {
+    resolveRemainingPdfPageSizes(pdfDoc, pages, token);
+  }
 }
 
 async function renderPdfPage(pageMeta, token) {
@@ -1097,6 +1665,10 @@ async function renderPdfPage(pageMeta, token) {
   try {
     const page = await pdfState.doc.getPage(pageMeta.pageNum);
     if (token !== activeRenderToken || !pdfState.doc || pdfState.scale !== targetScale) return;
+
+    if (!pageMeta.sizeResolved) {
+      syncPdfPageDimensions(pageMeta, page.getViewport({ scale: 1.0 }), token);
+    }
 
     const displayViewport = page.getViewport({ scale: targetScale });
     const dpr = window.devicePixelRatio || 1;
@@ -1498,6 +2070,7 @@ function setupDragAndDrop() {
 async function renderRawDroppedFile(file) {
   const token = ++activeRenderToken;
   cleanupPdfState();
+  resetSheetState();
 
   const ext = file.name.includes('.') ? '.' + file.name.split('.').pop().toLowerCase() : '';
   currentFile = {
@@ -1518,7 +2091,7 @@ async function renderRawDroppedFile(file) {
     if (token !== activeRenderToken) return;
 
     if (ext === '.docx') {
-      await mountDocxBuffer(arrayBuffer, token);
+      await mountDocxBuffer(arrayBuffer, token, null, { filePath: null });
     } else if (ext === '.xlsx' || ext === '.xls' || ext === '.csv') {
       await ensureXlsxEngine();
       if (token !== activeRenderToken) return;
@@ -1527,8 +2100,7 @@ async function renderRawDroppedFile(file) {
         ? window.XLSX.read(decodeTextBuffer(arrayBuffer), { type: 'string' })
         : window.XLSX.read(new Uint8Array(arrayBuffer), { type: 'array' });
 
-      const { sheetNames, sheetsMap } = extractSheetsMapFromWorkbook(wb);
-      mountSpreadsheetView(sheetNames, sheetsMap);
+      await mountClientWorkbook(wb, '', null, null, token);
     } else if (ext === '.pdf') {
       await mountPdfBuffer(arrayBuffer, token);
     } else if (ext === '.txt' || ext === '.md' || ext === '.json') {
@@ -1539,6 +2111,49 @@ async function renderRawDroppedFile(file) {
   } catch (err) {
     if (token !== activeRenderToken) return;
     showEmptyState(`解析失败: ${err.message}`);
+  }
+}
+
+function handleHostMessage(event) {
+  // Compatible with file:// parent windows whose origin is 'null': validate source rather than origin
+  if (window.parent && window.parent !== window && event.source !== window.parent) {
+    return;
+  }
+  const msg = event.data;
+  if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') {
+    return;
+  }
+
+  if (msg.type === 'qy-viewer:ping') {
+    notifyHostReady();
+    return;
+  }
+
+  if (msg.type === 'qy-viewer:clear') {
+    clearDocumentView();
+    return;
+  }
+
+  if (msg.type === 'qy-viewer:load') {
+    const targetFile = msg.file || msg.path || '';
+    if (!targetFile) {
+      clearDocumentView();
+      return;
+    }
+
+    lastKnownSearch = window.location.search || '';
+    const watch = msg.watch !== undefined ? parseBoolFlag(msg.watch, true) : undefined;
+    const spreadsheet = msg.spreadsheet !== undefined
+      ? (String(msg.spreadsheet).trim().toLowerCase() === 'client' ? 'client' : 'auto')
+      : undefined;
+    const force = msg.force !== false;
+
+    openDocumentByPath(targetFile, {
+      force,
+      watch,
+      spreadsheet,
+      clearBeforeLoad: true,
+    });
   }
 }
 
@@ -1585,15 +2200,13 @@ function initEvents() {
       if (resizeRaf) cancelAnimationFrame(resizeRaf);
       resizeRaf = requestAnimationFrame(() => {
         if (!isAutoFit || !currentFile) return;
-        if (currentFile.ext === '.docx') {
-          fitDocxToWidth();
-        } else if (currentFile.ext === '.pdf') {
-          fitPdfToWidth();
-        }
+        fitCurrentToWidth();
       });
     });
     ro.observe($('viewport-container'));
   }
+
+  window.addEventListener('message', handleHostMessage);
 
   window.addEventListener('popstate', () => syncWithUrl(true));
   window.addEventListener('hashchange', () => syncWithUrl(true));
@@ -1627,8 +2240,7 @@ function initEvents() {
 // ---------------------------------------------------------------------------
 document.addEventListener('DOMContentLoaded', () => {
   initEvents();
-  setTimeout(() => {
-    lastKnownSearch = window.location.search || '';
-    syncWithUrl(true);
-  }, 50);
+  lastKnownSearch = window.location.search || '';
+  syncWithUrl(true);
+  notifyHostReady();
 });

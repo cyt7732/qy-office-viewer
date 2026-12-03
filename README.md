@@ -120,6 +120,7 @@ qy-office-viewer/
 
 | 版本 | 发布日期 | 核心亮点 |
 | :--- | :--- | :--- |
+| **[v1.3.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.3.0)** | 2026-12-03 | 新增伪 `.docx` 魔数探测与 LibreOffice PDF 兜底转换、宿主 `iframe` 复用通信协议、Excel 有效区裁剪与 2000 行懒加载展开及 PDF 多页尺寸异步校准 |
 | **[v1.2.2](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.2.2)** | 2026-11-23 | 补齐 macOS（访达高亮、UTF-8 `pbcopy`）与 Linux（D-Bus `FileManager1` 文件高亮回退链、Wayland/X11 剪贴板防挂起）跨平台能力，新增 `sync.sh` 与三端部署文档 |
 | **[v1.2.1](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.2.1)** | 2026-11-23 | 修复 Windows 无法唤起 WPS/默认程序与资源管理器定位的回归问题，定位改为直调 `explorer.exe` 原字面参数并修复 Store 版 `pwsh` 识别与失败自动回退 |
 | **[v1.2.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.2.0)** | 2026-11-22 | 修复 Word 红头涂黑、静默误匹配、Excel 吸顶与 CSV 编码/拖拽、PDF CMap/懒渲染/划词复制、Windows 特殊字符命令注入、`fs.watch` 保位热重载与按需懒加载 |

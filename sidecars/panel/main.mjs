@@ -1,15 +1,17 @@
 // QY Office Viewer Backend
 // Sidecar Node.js Service for Antigravity
 
+import { createHash } from 'node:crypto';
 import { createContext, runInContext } from 'node:vm';
-import { existsSync, readFileSync, watch } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { platform, release } from 'node:os';
+import { platform, release, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
+  DEFAULT_SHEET_MAX_ROWS,
   MIME_TYPES,
   buildLinuxClipboardChain,
   buildLinuxRevealChain,
@@ -19,10 +21,14 @@ import {
   buildWinOpenArgs,
   buildWinRevealArgs,
   decodeCsvBuffer,
+  findLibreOfficeExe,
   findSimilarCandidates,
   getFileType,
+  inspectOfficeBuffer,
   isAllowedPreviewExt,
+  isConvertibleDocxFallbackKind,
   isSpreadsheetExt,
+  renderWorksheetToHtml,
   resolveExactPath,
   resolveWinFallbackPowerShellExe,
   safeStat,
@@ -135,7 +141,7 @@ app.api('/api/vendor/cmap', async (data) => {
 // ---------------------------------------------------------------------------
 app.api('/api/status', () => ({
   name: 'qy-office-viewer',
-  version: '1.2.2',
+  version: '1.3.0',
   node: process.version,
   platform: `${platform()} ${release()}`,
   uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
@@ -292,6 +298,235 @@ app.api('/api/file/raw', async (data) => {
   }
 }, 'GET');
 
+// ---------------------------------------------------------------------------
+// Fallback LibreOffice PDF Conversion for Masqueraded .docx Files
+// ---------------------------------------------------------------------------
+const FALLBACK_PDF_CACHE_DIR = join(tmpdir(), 'qy-office-viewer-pdf-cache');
+const inflightPdfConversions = new Map();
+
+function runLibreOfficeToPdf(sofficeExe, asciiSrc, outDir, profileDir, timeoutMs = 30000) {
+  return new Promise((resolveRun, rejectRun) => {
+    let settled = false;
+    let timer = null;
+    let stderrText = '';
+
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (err) rejectRun(err);
+      else resolveRun();
+    };
+
+    const args = [
+      '--headless',
+      '--norestore',
+      '--nologo',
+      '--nodefault',
+      '--nolockcheck',
+      '--nofirststartwizard',
+      `-env:UserInstallation=${pathToFileURL(profileDir).href}`,
+      '--convert-to',
+      'pdf',
+      '--outdir',
+      outDir,
+      asciiSrc,
+    ];
+
+    let child;
+    try {
+      child = spawn(sofficeExe, args, {
+        detached: false,
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (err) {
+      finish(err);
+      return;
+    }
+
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        if (!settled && stderrText.length < 2048) {
+          stderrText += chunk.toString('utf8').slice(0, 2048 - stderrText.length);
+        }
+      });
+    }
+
+    child.on('error', (err) => {
+      finish(err);
+    });
+
+    child.on('close', (code) => {
+      if (code === 0) {
+        finish(null);
+      } else {
+        finish(new Error(stderrText.trim() || `LibreOffice exited with code ${code}`));
+      }
+    });
+
+    timer = setTimeout(() => {
+      if (!settled) {
+        try {
+          child.kill();
+        } catch {
+          // ignore kill errors
+        }
+        finish(new Error('LibreOffice 转换超时（30s）'));
+      }
+    }, timeoutMs);
+  });
+}
+
+async function convertDocxFallbackToPdf(actualPath, st, realExt) {
+  const safeExt = realExt && realExt.startsWith('.') ? realExt : '.doc';
+  const cacheKey = createHash('sha256')
+    .update(`${actualPath}|${st.mtime}|${st.size}|${safeExt}`)
+    .digest('hex')
+    .slice(0, 24);
+  const targetPdf = join(FALLBACK_PDF_CACHE_DIR, `${cacheKey}.pdf`);
+
+  const cachedStat = safeStat(targetPdf);
+  if (cachedStat?.isFile && cachedStat.size > 0) {
+    return readFile(targetPdf);
+  }
+
+  if (inflightPdfConversions.has(cacheKey)) {
+    return inflightPdfConversions.get(cacheKey);
+  }
+
+  const task = (async () => {
+    const againStat = safeStat(targetPdf);
+    if (againStat?.isFile && againStat.size > 0) {
+      return readFile(targetPdf);
+    }
+
+    const sofficeExe = findLibreOfficeExe();
+    if (!sofficeExe) {
+      const err = new Error('未检测到本机 LibreOffice，无法转换该兼容文档格式，请点击「Word 打开」查看。');
+      err.code = 'NO_LIBREOFFICE';
+      throw err;
+    }
+
+    mkdirSync(FALLBACK_PDF_CACHE_DIR, { recursive: true });
+    const workDir = mkdtempSync(join(FALLBACK_PDF_CACHE_DIR, '_work_'));
+    try {
+      const profileDir = join(workDir, 'profile');
+      mkdirSync(profileDir, { recursive: true });
+
+      const asciiSrc = join(workDir, `input${safeExt}`);
+      copyFileSync(actualPath, asciiSrc);
+
+      await runLibreOfficeToPdf(sofficeExe, asciiSrc, workDir, profileDir, 30000);
+
+      const producedPdf = join(workDir, 'input.pdf');
+      const outStat = safeStat(producedPdf);
+      if (!outStat?.isFile || outStat.size === 0) {
+        throw new Error('LibreOffice 未生成有效 PDF 文件');
+      }
+
+      try {
+        renameSync(producedPdf, targetPdf);
+      } catch {
+        copyFileSync(producedPdf, targetPdf);
+      }
+
+      return readFile(targetPdf);
+    } finally {
+      try {
+        rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup errors
+      }
+    }
+  })();
+
+  inflightPdfConversions.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inflightPdfConversions.delete(cacheKey);
+  }
+}
+
+// GET /api/file/docx-fallback-pdf?path=...
+app.api('/api/file/docx-fallback-pdf', async (data) => {
+  const rawInput = typeof data.path === 'string' ? data.path.trim().replace(/^["']|["']$/g, '') : '';
+  if (!rawInput) {
+    return jsonResponse({ error: '缺少文件路径参数' }, 400);
+  }
+
+  const actualPath = resolveExactPath(rawInput);
+  if (!actualPath) {
+    return jsonResponse({ error: '文件不存在或路径无效' }, 404);
+  }
+
+  if (extname(actualPath).toLowerCase() !== '.docx') {
+    return jsonResponse({ error: '仅支持 .docx 兼容转换接口' }, 400);
+  }
+
+  const st = safeStat(actualPath);
+  if (!st || !st.isFile) {
+    return jsonResponse({ error: '目标路径不是有效文件' }, 400);
+  }
+
+  try {
+    const rawBuffer = await readFile(actualPath);
+    const info = inspectOfficeBuffer(rawBuffer);
+
+    if (info.kind === 'pdf') {
+      return new Response(rawBuffer, {
+        contentType: 'application/pdf',
+        headers: {
+          ...NO_CACHE_HEADERS,
+          'Expires': '0',
+        },
+      });
+    }
+
+    if (info.kind === 'ole2_encrypted') {
+      return jsonResponse({
+        error: '该 Word 文档已加密或受密码保护，无法直接预览，请点击「Word 打开」输入密码查看。',
+        code: 'ENCRYPTED',
+      }, 422);
+    }
+
+    if (isConvertibleDocxFallbackKind(info.kind)) {
+      try {
+        const pdfBuffer = await convertDocxFallbackToPdf(actualPath, st, info.realExt);
+        return new Response(pdfBuffer, {
+          contentType: 'application/pdf',
+          headers: {
+            ...NO_CACHE_HEADERS,
+            'Expires': '0',
+          },
+        });
+      } catch (convErr) {
+        if (convErr && convErr.code === 'NO_LIBREOFFICE') {
+          return jsonResponse({
+            error: convErr.message,
+            code: 'NO_LIBREOFFICE',
+          }, 501);
+        }
+        return jsonResponse({
+          error: convErr?.message || '兼容格式转换失败',
+          code: 'CONVERT_FAILED',
+        }, 500);
+      }
+    }
+
+    return jsonResponse({
+      error: '该 .docx 文件格式异常或已损坏（非标准 OOXML 压缩包）',
+      code: 'INVALID_DOCX',
+    }, 422);
+  } catch (err) {
+    return jsonResponse({ error: err.message }, 500);
+  }
+}, 'GET');
+
 // GET /api/file/meta?path=...
 app.api('/api/file/meta', (data) => {
   const actualPath = resolveExactPath(data.path);
@@ -308,8 +543,9 @@ app.api('/api/file/meta', (data) => {
   const allowed = isAllowedPreviewExt(actualPath);
   const st = safeStat(actualPath);
 
+  let watchState = null;
   if (allowed) {
-    ensureWatchingFile(actualPath, true);
+    watchState = ensureWatchingFile(actualPath, true);
   }
 
   return {
@@ -322,6 +558,7 @@ app.api('/api/file/meta', (data) => {
     mtime: st?.mtime ?? 0,
     ext,
     type: getFileType(ext),
+    watchVersion: watchState?.version ?? 0,
   };
 }, 'GET');
 
@@ -356,7 +593,7 @@ app.api('/api/file/watch-state', (data) => {
   };
 }, 'GET');
 
-// Server-side Spreadsheet Parser (BOM + UTF-8/GB18030 lossless CSV & XLSX)
+// Server-side Spreadsheet Parser (BOM + UTF-8/GB18030 lossless CSV & XLSX, Lazy Per-Sheet)
 let cachedXLSX = null;
 function getBackendXLSX() {
   if (!cachedXLSX) {
@@ -369,7 +606,28 @@ function getBackendXLSX() {
   return cachedXLSX;
 }
 
-// GET /api/file/spreadsheet?path=...
+const MAX_WORKBOOK_CACHE = 3;
+const workbookCache = new Map();
+
+function getCachedWorkbook(key) {
+  if (!workbookCache.has(key)) return null;
+  const wb = workbookCache.get(key);
+  workbookCache.delete(key);
+  workbookCache.set(key, wb);
+  return wb;
+}
+
+function setCachedWorkbook(key, wb) {
+  if (workbookCache.has(key)) {
+    workbookCache.delete(key);
+  } else if (workbookCache.size >= MAX_WORKBOOK_CACHE) {
+    const oldestKey = workbookCache.keys().next().value;
+    workbookCache.delete(oldestKey);
+  }
+  workbookCache.set(key, wb);
+}
+
+// GET /api/file/spreadsheet?path=...&sheet=...&full=1
 app.api('/api/file/spreadsheet', async (data) => {
   const actualPath = resolveExactPath(data.path);
   if (!actualPath) {
@@ -382,32 +640,52 @@ app.api('/api/file/spreadsheet', async (data) => {
 
   try {
     const xlsxLib = getBackendXLSX();
-    const buf = await readFile(actualPath);
-    const ext = extname(actualPath).toLowerCase();
+    const st = safeStat(actualPath);
+    const cacheKey = `${actualPath}|${st?.mtime ?? 0}|${st?.size ?? 0}`;
+    let wb = getCachedWorkbook(cacheKey);
 
-    const wb = ext === '.csv'
-      ? xlsxLib.read(decodeCsvBuffer(buf), { type: 'string' })
-      : xlsxLib.read(buf, { type: 'buffer' });
+    if (!wb) {
+      const buf = await readFile(actualPath);
+      const ext = extname(actualPath).toLowerCase();
+      wb = ext === '.csv'
+        ? xlsxLib.read(decodeCsvBuffer(buf), { type: 'string' })
+        : xlsxLib.read(buf, { type: 'buffer' });
+      setCachedWorkbook(cacheKey, wb);
+    }
 
     const sheetNames = wb.SheetNames || [];
-    const sheets = {};
-
-    for (const name of sheetNames) {
-      const ws = wb.Sheets[name];
-      if (ws) {
-        sheets[name] = xlsxLib.utils.sheet_to_html(ws, {
-          header: '',
-          footer: '',
-          id: 'sheet-table',
-          editable: false,
-        });
-      }
+    if (sheetNames.length === 0) {
+      return {
+        ok: true,
+        sheetNames: [],
+        activeSheet: null,
+        sheets: {},
+        sheetMeta: {},
+      };
     }
+
+    const requestedSheet = typeof data.sheet === 'string' && data.sheet.length > 0 ? data.sheet : null;
+    const targetSheet = (requestedSheet && sheetNames.includes(requestedSheet)) ? requestedSheet : sheetNames[0];
+    const loadFull = data.full === '1' || data.full === 'true';
+    const maxRows = loadFull ? 0 : DEFAULT_SHEET_MAX_ROWS;
+
+    const ws = wb.Sheets[targetSheet];
+    const rendered = ws
+      ? renderWorksheetToHtml(ws, xlsxLib.utils, { maxRows })
+      : { html: '', totalRows: 0, shownRows: 0, truncated: false };
 
     return {
       ok: true,
       sheetNames,
-      sheets,
+      activeSheet: targetSheet,
+      sheets: { [targetSheet]: rendered.html },
+      sheetMeta: {
+        [targetSheet]: {
+          totalRows: rendered.totalRows,
+          shownRows: rendered.shownRows,
+          truncated: rendered.truncated,
+        },
+      },
     };
   } catch (err) {
     console.error('[spreadsheet] Backend parse error:', err);
@@ -830,3 +1108,15 @@ app.api('/api/action/copy-clipboard', async (data) => {
 });
 
 app.run();
+
+// Idle warmup for backend XLSX engine to avoid cold vm compilation on first open
+const warmupTimer = setTimeout(() => {
+  try {
+    getBackendXLSX();
+  } catch {
+    // ignore warmup failure; will retry lazily on demand
+  }
+}, 1500);
+if (typeof warmupTimer.unref === 'function') {
+  warmupTimer.unref();
+}

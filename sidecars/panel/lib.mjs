@@ -411,3 +411,289 @@ export function buildLinuxClipboardChain(env = process.env) {
 
   return isWayland ? [wlCopy, xclip, xsel] : [xclip, xsel, wlCopy];
 }
+
+// ---------------------------------------------------------------------------
+// Spreadsheet Trimming & Row-Bounded HTML Rendering
+// ---------------------------------------------------------------------------
+export const DEFAULT_SHEET_MAX_ROWS = 2000;
+
+function hasCellDisplayContent(cell) {
+  if (!cell || cell.t === 'z') return false;
+  if (cell.w !== undefined && String(cell.w).trim() !== '') return true;
+  if (cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== '') return true;
+  if (cell.f !== undefined && String(cell.f).trim() !== '') return true;
+  return false;
+}
+
+export function trimWorksheetRange(ws, xlsxUtils) {
+  if (!ws || !ws['!ref'] || !xlsxUtils) return null;
+
+  const orig = xlsxUtils.decode_range(ws['!ref']);
+  let minR = Infinity;
+  let maxR = -1;
+  let minC = Infinity;
+  let maxC = -1;
+
+  for (const key of Object.keys(ws)) {
+    if (!key || key.charCodeAt(0) === 33) continue; // skip '!' metadata keys
+    if (!/^[A-Z]+\d+$/i.test(key)) continue;
+    if (!hasCellDisplayContent(ws[key])) continue;
+
+    const pos = xlsxUtils.decode_cell(key);
+    if (pos.r < minR) minR = pos.r;
+    if (pos.r > maxR) maxR = pos.r;
+    if (pos.c < minC) minC = pos.c;
+    if (pos.c > maxC) maxC = pos.c;
+  }
+
+  if (minR === Infinity) return null;
+
+  if (Array.isArray(ws['!merges'])) {
+    for (const m of ws['!merges']) {
+      if (!m || !m.s || !m.e) continue;
+      if (m.s.r < minR || m.s.r > maxR || m.s.c < minC || m.s.c > maxC) continue;
+      if ((m.e.r - m.s.r) > 200 || (m.e.c - m.s.c) > 50) continue;
+      const startAddr = xlsxUtils.encode_cell(m.s);
+      if (!hasCellDisplayContent(ws[startAddr])) continue;
+      maxR = Math.max(maxR, Math.min(m.e.r, orig.e.r));
+      maxC = Math.max(maxC, Math.min(m.e.c, orig.e.c));
+    }
+  }
+
+  return {
+    s: { r: minR, c: minC },
+    e: { r: maxR, c: maxC },
+  };
+}
+
+export function renderWorksheetToHtml(ws, xlsxUtils, { maxRows = DEFAULT_SHEET_MAX_ROWS } = {}) {
+  const trimmed = trimWorksheetRange(ws, xlsxUtils);
+  if (!trimmed) {
+    return { html: '', totalRows: 0, shownRows: 0, truncated: false };
+  }
+
+  const totalRows = trimmed.e.r - trimmed.s.r + 1;
+  const endR = (maxRows > 0 && totalRows > maxRows)
+    ? (trimmed.s.r + maxRows - 1)
+    : trimmed.e.r;
+  const shownRows = endR - trimmed.s.r + 1;
+  const truncated = shownRows < totalRows;
+
+  const viewWs = { ...ws };
+  viewWs['!ref'] = xlsxUtils.encode_range({
+    s: trimmed.s,
+    e: { r: endR, c: trimmed.e.c },
+  });
+
+  if (Array.isArray(ws['!merges'])) {
+    viewWs['!merges'] = ws['!merges']
+      .filter((m) => (
+        m && m.s && m.e &&
+        m.s.r >= trimmed.s.r && m.s.r <= endR &&
+        m.s.c >= trimmed.s.c && m.s.c <= trimmed.e.c
+      ))
+      .map((m) => ({
+        s: { r: m.s.r, c: m.s.c },
+        e: { r: Math.min(m.e.r, endR), c: Math.min(m.e.c, trimmed.e.c) },
+      }));
+  }
+
+  const html = xlsxUtils.sheet_to_html(viewWs, {
+    header: '',
+    footer: '',
+    id: 'sheet-table',
+    editable: false,
+  });
+
+  return { html, totalRows, shownRows, truncated };
+}
+
+// ---------------------------------------------------------------------------
+// Office File Magic Inspection & LibreOffice Discovery
+// ---------------------------------------------------------------------------
+function containsUtf16LeAscii(bytes, ascii) {
+  if (!bytes || bytes.length < ascii.length * 2) return false;
+  const patternLen = ascii.length * 2;
+  const limit = bytes.length - patternLen;
+  outer: for (let i = 0; i <= limit; i++) {
+    for (let j = 0; j < ascii.length; j++) {
+      if (bytes[i + j * 2] !== ascii.charCodeAt(j) || bytes[i + j * 2 + 1] !== 0) {
+        continue outer;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function hasZipEndOfCentralDirectory(bytes) {
+  if (!bytes || bytes.length < 22) return false;
+  const minOffset = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minOffset; i--) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4B &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function inspectOfficeBuffer(buf) {
+  const bytes = buf instanceof Uint8Array
+    ? buf
+    : (buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(0));
+
+  if (bytes.length === 0) {
+    return { kind: 'invalid_docx', realExt: '', label: '空文件或损坏文档' };
+  }
+
+  // %PDF-
+  if (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2D
+  ) {
+    return { kind: 'pdf', realExt: '.pdf', label: 'PDF 文档' };
+  }
+
+  // PK\x03\x04 + EOCD
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4B &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04 &&
+    hasZipEndOfCentralDirectory(bytes)
+  ) {
+    return { kind: 'ooxml_zip', realExt: '.docx', label: 'OOXML 文档' };
+  }
+
+  // OLE2 Compound File: D0 CF 11 E0 A1 B1 1A E1
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0xD0 &&
+    bytes[1] === 0xCF &&
+    bytes[2] === 0x11 &&
+    bytes[3] === 0xE0 &&
+    bytes[4] === 0xA1 &&
+    bytes[5] === 0xB1 &&
+    bytes[6] === 0x1A &&
+    bytes[7] === 0xE1
+  ) {
+    if (containsUtf16LeAscii(bytes, 'EncryptedPackage') || containsUtf16LeAscii(bytes, 'EncryptionInfo')) {
+      return { kind: 'ole2_encrypted', realExt: '.docx', label: '加密 Word 文档' };
+    }
+    if (containsUtf16LeAscii(bytes, 'WordDocument')) {
+      return { kind: 'ole2_doc', realExt: '.doc', label: '旧版 Word (.doc)' };
+    }
+    if (containsUtf16LeAscii(bytes, 'Workbook') || containsUtf16LeAscii(bytes, 'Book')) {
+      return { kind: 'ole2_xls', realExt: '.xls', label: '旧版 Excel (.xls)' };
+    }
+    if (containsUtf16LeAscii(bytes, 'PowerPoint Document')) {
+      return { kind: 'ole2_ppt', realExt: '.ppt', label: '旧版 PowerPoint (.ppt)' };
+    }
+    return { kind: 'ole2_other', realExt: '.doc', label: '旧版 Office 二进制文档' };
+  }
+
+  // Text-based masqueraded documents (RTF / MHTML / HTML / Word XML)
+  const headLen = Math.min(bytes.length, 2048);
+  const headText = new TextDecoder('utf-8', { fatal: false })
+    .decode(bytes.subarray(0, headLen))
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+    .toLowerCase();
+
+  if (headText.startsWith('{\\rtf')) {
+    return { kind: 'rtf', realExt: '.rtf', label: 'RTF 富文本文档' };
+  }
+  if (
+    headText.startsWith('mime-version:') ||
+    (headText.startsWith('from:') && headText.includes('multipart/related'))
+  ) {
+    return { kind: 'mhtml', realExt: '.mht', label: 'MHTML 网页文档' };
+  }
+  if (
+    headText.startsWith('<!doctype html') ||
+    headText.startsWith('<html') ||
+    headText.startsWith('<head') ||
+    headText.startsWith('<body') ||
+    headText.startsWith('<meta') ||
+    headText.slice(0, 512).includes('<html')
+  ) {
+    return { kind: 'html', realExt: '.html', label: 'HTML 网页文档' };
+  }
+  if (headText.startsWith('<?xml')) {
+    return { kind: 'word_xml', realExt: '.xml', label: 'Word XML 文档' };
+  }
+
+  return { kind: 'invalid_docx', realExt: '', label: '非标准 DOCX 文件' };
+}
+
+export function isConvertibleDocxFallbackKind(kind) {
+  return (
+    kind === 'ole2_doc' ||
+    kind === 'ole2_other' ||
+    kind === 'rtf' ||
+    kind === 'html' ||
+    kind === 'mhtml' ||
+    kind === 'word_xml'
+  );
+}
+
+export function findLibreOfficeExe(env = process.env, plat = process.platform) {
+  if (plat === 'win32') {
+    const winCandidates = [
+      'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+      'C:\\Program Files\\LibreOffice\\program\\soffice.com',
+      'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe',
+      'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.com',
+    ];
+    for (const candidate of winCandidates) {
+      if (canStatOrLstat(candidate)) return candidate;
+    }
+    const pathEntries = (env.PATH || env.Path || '').split(';').filter(Boolean);
+    for (const dir of pathEntries) {
+      for (const name of ['soffice.exe', 'soffice.com', 'soffice']) {
+        const candidate = join(dir, name);
+        if (canStatOrLstat(candidate)) return candidate;
+      }
+    }
+    return null;
+  }
+
+  if (plat === 'darwin') {
+    const macCandidates = [
+      '/Applications/LibreOffice.app/Contents/MacOS/soffice',
+      '/opt/homebrew/bin/soffice',
+      '/usr/local/bin/soffice',
+    ];
+    for (const candidate of macCandidates) {
+      if (canStatOrLstat(candidate)) return candidate;
+    }
+  } else {
+    const linuxCandidates = [
+      '/usr/bin/soffice',
+      '/usr/bin/libreoffice',
+      '/usr/local/bin/soffice',
+    ];
+    for (const candidate of linuxCandidates) {
+      if (canStatOrLstat(candidate)) return candidate;
+    }
+  }
+
+  const pathEntries = (env.PATH || '').split(':').filter(Boolean);
+  for (const dir of pathEntries) {
+    for (const name of ['soffice', 'libreoffice']) {
+      const candidate = join(dir, name);
+      if (canStatOrLstat(candidate)) return candidate;
+    }
+  }
+  return null;
+}
