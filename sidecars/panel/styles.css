@@ -1,26 +1,70 @@
 /* QY Office Viewer Stylesheet - Antigravity Theme Adaptive */
 
 :root {
-  --primary-color: var(--primary, #2563eb);
-  --primary-hover: color-mix(in srgb, var(--primary, #2563eb) 85%, var(--foreground, #000));
-  --bg-color: var(--background, #0f172a);
-  --text-color: var(--foreground, #f8fafc);
-  --card-bg: var(--card, #1e293b);
-  --border-color: var(--border, #334155);
-  --muted-text: var(--muted-foreground, #94a3b8);
-  --secondary-bg: var(--secondary, #334155);
-  --badge-bg: var(--muted, #1e293b);
-  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  color-scheme: light;
+  --primary-color: var(--primary, #007acc);
+  --primary-fg: var(--primary-foreground, #ffffff);
+  --primary-hover: color-mix(in srgb, var(--primary, #007acc) 86%, var(--foreground, #1d1f21));
+  --bg-color: var(--background, #f7f7f8);
+  --text-color: var(--foreground, #1d1f21);
+  --card-bg: var(--card, #ffffff);
+  --border-color: var(--border, rgba(0, 0, 0, 0.1));
+  --card-border-color: var(--card-border, var(--border, rgba(0, 0, 0, 0.1)));
+  --muted-text: var(--muted-foreground, #5d676f);
+  --secondary-bg: var(--secondary, #e6e7e9);
+  --badge-bg: var(--muted, #eff0f1);
+  --hover-tint: color-mix(in srgb, var(--text-color) 5%, transparent);
+  --field-tint: color-mix(in srgb, var(--text-color) 4%, transparent);
+  --success-hue: #3d8b40;
+  --warn-hue: #a67c00;
+  --danger-hue: var(--error, #cb3d3d);
+  --ui-font: var(--font-family, "Google Sans Flex", "Google Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif);
+  --ui-mono: var(--editor-font-family, "Google Sans Code", ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-color: var(--background, #18181b);
+  --text-color: var(--foreground, #f4f4f5);
+  --card-bg: var(--card, #222226);
+  --border-color: var(--border, rgba(255, 255, 255, 0.1));
+  --card-border-color: var(--card-border, var(--border, rgba(255, 255, 255, 0.1)));
+  --muted-text: var(--muted-foreground, #a1a1aa);
+  --secondary-bg: var(--secondary, #2e2e34);
+  --badge-bg: var(--muted, #27272c);
+  --hover-tint: color-mix(in srgb, var(--text-color) 6%, transparent);
+  --field-tint: color-mix(in srgb, var(--text-color) 6%, transparent);
+  --success-hue: #6cc070;
+  --warn-hue: #e0b949;
+  --danger-hue: var(--error, #e56b6f);
 }
 
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-color) 20%, transparent) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-color) 18%, transparent);
+  border: 2.5px solid transparent;
+  background-clip: padding-box;
+  border-radius: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 body {
-  font-family: var(--font-family);
+  font-family: var(--ui-font);
   background-color: var(--bg-color);
   color: var(--text-color);
   display: flex;
@@ -28,6 +72,7 @@ body {
   height: 100vh;
   overflow: hidden;
   user-select: none;
+  -webkit-font-smoothing: antialiased;
 }
 
 /* ---------------------------------------------------------------------------
@@ -99,7 +144,7 @@ body {
   justify-content: center;
   gap: 4px;
   background: var(--primary-color);
-  color: #ffffff;
+  color: var(--primary-fg);
   border: none;
   border-radius: 5px;
   padding: 0 8px;
@@ -107,7 +152,6 @@ body {
   font-weight: 600;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
   white-space: nowrap;
   height: 24px;
   line-height: 1;
@@ -245,17 +289,17 @@ body {
 .zoom-btn.fit-btn {
   font-size: 10.5px;
   padding: 2px 7px;
-  background: color-mix(in srgb, var(--primary-color) 20%, var(--secondary-bg));
-  border: 1px solid color-mix(in srgb, var(--primary-color) 40%, var(--border-color));
+  background: color-mix(in srgb, var(--primary-color) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary-color) 35%, var(--border-color));
   border-radius: 4px;
-  color: #60a5fa;
+  color: var(--primary-color);
   font-weight: 500;
   margin-left: 2px;
 }
 
 .zoom-btn.fit-btn:hover {
-  background: color-mix(in srgb, var(--primary-color) 35%, var(--secondary-bg));
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--primary-color) 24%, transparent);
+  color: var(--primary-color);
 }
 
 .zoom-label {
@@ -746,23 +790,23 @@ section.docx > article {
 }
 
 /* ---------------------------------------------------------------------------
- * Toast Notifications
+ * Toast Notifications (Host Theme Adaptive)
  * --------------------------------------------------------------------------- */
 .toast {
   position: fixed;
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
-  background: #1e293b;
-  color: #f8fafc;
+  background: var(--card-bg);
+  color: var(--text-color);
   padding: 8px 16px;
-  border-radius: 20px;
+  border-radius: 999px;
   font-size: 12px;
   font-weight: 500;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  border: 1px solid #334155;
+  box-shadow: 0 4px 14px color-mix(in srgb, #000 18%, transparent);
+  border: 1px solid var(--card-border-color);
   z-index: 999;
-  animation: fadeIn 0.2s ease;
+  animation: fadeIn 0.16s ease;
   pointer-events: none;
   display: flex;
   align-items: center;
@@ -770,15 +814,15 @@ section.docx > article {
 }
 
 .toast.error {
-  background: #7f1d1d;
-  border-color: #991b1b;
-  color: #fee2e2;
+  background: color-mix(in srgb, var(--danger-hue) 14%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--danger-hue) 45%, var(--border-color));
+  color: var(--danger-hue);
 }
 
 .toast.success {
-  background: #064e3b;
-  border-color: #047857;
-  color: #d1fae5;
+  background: color-mix(in srgb, var(--success-hue) 14%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--success-hue) 45%, var(--border-color));
+  color: var(--success-hue);
 }
 
 @keyframes fadeIn {
@@ -820,47 +864,40 @@ section.docx > article {
 }
 
 .zh-status-dot.active {
-  background: #10b981;
+  background: var(--success-hue);
   opacity: 1;
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.75);
 }
 
+/* Native Full-Pane View (Blends seamlessly into Antigravity light & dark themes) */
 .zh-modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 23, 0.68);
+  background: var(--bg-color);
   z-index: 900;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 14px;
+  flex-direction: column;
   overflow: hidden;
   contain: strict;
 }
 
 .zh-modal-card {
-  width: min(95vw, 720px);
-  height: min(90vh, 800px);
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--card-bg);
+  background: var(--bg-color);
   color: var(--text-color);
-  border: 1px solid color-mix(in srgb, var(--border-color) 80%, var(--foreground, #fff) 20%);
-  border-radius: 14px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.38);
   overflow: hidden;
   user-select: text;
-  contain: layout style paint;
-  transform: translateZ(0);
 }
 
 .zh-modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
+  padding: 10px max(16px, calc((100% - 760px) / 2));
   border-bottom: 1px solid var(--border-color);
-  background: color-mix(in srgb, var(--card-bg) 90%, var(--primary-color) 10%);
+  background: var(--bg-color);
   flex-shrink: 0;
 }
 
@@ -870,15 +907,35 @@ section.docx > article {
   gap: 10px;
 }
 
+.zh-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-color);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.zh-back-btn:hover {
+  background: var(--hover-tint);
+}
+
 .zh-modal-title {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
   letter-spacing: -0.1px;
 }
 
 .zh-badge {
-  font-size: 11.5px;
-  padding: 2px 9px;
+  font-size: 11px;
+  padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--border-color);
   background: var(--badge-bg);
@@ -886,38 +943,17 @@ section.docx > article {
 }
 
 .zh-badge.online {
-  border-color: rgba(16, 185, 129, 0.45);
-  background: rgba(16, 185, 129, 0.14);
-  color: #34d399;
-}
-
-.zh-close-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  border: none;
-  background: transparent;
-  color: var(--muted-text);
-  font-size: 20px;
-  line-height: 1;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.zh-close-btn:hover {
-  background: var(--secondary-bg);
-  color: var(--text-color);
+  border-color: color-mix(in srgb, var(--success-hue) 40%, var(--border-color));
+  background: color-mix(in srgb, var(--success-hue) 12%, transparent);
+  color: var(--success-hue);
 }
 
 .zh-tabs {
   display: flex;
-  gap: 10px;
-  padding: 8px 18px 0;
+  gap: 12px;
+  padding: 4px max(16px, calc((100% - 760px) / 2)) 0;
   border-bottom: 1px solid var(--border-color);
-  background: color-mix(in srgb, var(--bg-color) 35%, var(--card-bg));
+  background: var(--bg-color);
   flex-shrink: 0;
 }
 
@@ -928,7 +964,7 @@ section.docx > article {
   color: var(--muted-text);
   font-size: 13px;
   font-weight: 500;
-  padding: 9px 12px;
+  padding: 9px 4px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -950,12 +986,12 @@ section.docx > article {
   font-size: 11px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--secondary-bg);
+  background: var(--badge-bg);
   color: var(--muted-text);
 }
 
 .zh-modal-body {
-  padding: 16px 18px 18px;
+  padding: 16px max(16px, calc((100% - 760px) / 2)) 18px;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -993,9 +1029,9 @@ section.docx > article {
 
 .zh-setting-row-card {
   padding: 13px 15px;
-  border-radius: 10px;
-  border: 1px solid var(--border-color);
-  background: color-mix(in srgb, var(--bg-color) 45%, var(--card-bg));
+  border-radius: 8px;
+  border: 1px solid var(--card-border-color);
+  background: var(--card-bg);
 }
 
 .zh-setting-label {
@@ -1014,7 +1050,7 @@ section.docx > article {
 .zh-switch {
   position: relative;
   display: inline-block;
-  width: 40px;
+  width: 38px;
   height: 22px;
   flex-shrink: 0;
 }
@@ -1032,7 +1068,7 @@ section.docx > article {
   background: var(--secondary-bg);
   border: 1px solid var(--border-color);
   border-radius: 999px;
-  transition: background 0.18s ease, border-color 0.18s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 
 .zh-slider::before {
@@ -1043,24 +1079,23 @@ section.docx > article {
   left: 2px;
   top: 2px;
   border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  transition: transform 0.18s ease;
+  background: var(--primary-fg);
+  transition: transform 0.16s ease;
 }
 
 .zh-switch input:checked + .zh-slider {
-  background: #10b981;
-  border-color: #059669;
+  background: var(--primary-color);
+  border-color: var(--primary-color);
 }
 
 .zh-switch input:checked + .zh-slider::before {
-  transform: translateX(18px);
+  transform: translateX(16px);
 }
 
 .zh-field-group {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 
 .zh-field-label {
@@ -1072,10 +1107,10 @@ section.docx > article {
 .zh-segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 5px;
-  padding: 4px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--bg-color) 60%, var(--card-bg));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--badge-bg);
   border: 1px solid var(--border-color);
 }
 
@@ -1085,20 +1120,25 @@ section.docx > article {
 
 .zh-seg-btn {
   border: none;
-  border-radius: 7px;
-  padding: 8px 10px;
+  border-radius: 6px;
+  padding: 7px 10px;
   font-size: 12.5px;
   font-weight: 500;
   background: transparent;
   color: var(--muted-text);
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.zh-seg-btn:hover:not(.active) {
+  color: var(--text-color);
+  background: var(--hover-tint);
 }
 
 .zh-seg-btn.active {
-  background: var(--primary-color);
-  color: #ffffff;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+  background: var(--card-bg);
+  color: var(--text-color);
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 12%, transparent);
 }
 
 .zh-hint-box {
@@ -1106,9 +1146,9 @@ section.docx > article {
   line-height: 1.55;
   color: var(--muted-text);
   padding: 11px 13px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--bg-color) 40%, var(--card-bg));
-  border: 1px dashed var(--border-color);
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border-color);
 }
 
 .zh-llm-box {
@@ -1116,9 +1156,9 @@ section.docx > article {
   flex-direction: column;
   gap: 11px;
   padding: 13px 15px;
-  border-radius: 10px;
-  border: 1px solid var(--border-color);
-  background: color-mix(in srgb, var(--bg-color) 42%, var(--card-bg));
+  border-radius: 8px;
+  border: 1px solid var(--card-border-color);
+  background: var(--card-bg);
 }
 
 .zh-llm-presets {
@@ -1138,15 +1178,15 @@ section.docx > article {
   padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-color);
-  background: var(--card-bg);
+  background: transparent;
   color: var(--text-color);
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .zh-preset-chip:hover {
   border-color: var(--primary-color);
-  background: color-mix(in srgb, var(--primary-color) 14%, var(--card-bg));
+  background: var(--hover-tint);
 }
 
 .zh-grid-2 {
@@ -1174,14 +1214,19 @@ section.docx > article {
   width: 100%;
   height: 34px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 1px solid var(--border-color);
-  background: var(--card-bg);
+  background: var(--field-tint);
   color: var(--text-color);
   font-size: 12.5px;
   font-family: inherit;
   outline: none;
   transition: border-color 0.15s ease;
+}
+
+.zh-input option {
+  background: var(--card-bg);
+  color: var(--text-color);
 }
 
 .zh-input:focus {
@@ -1191,7 +1236,7 @@ section.docx > article {
 .zh-link-btn {
   border: none;
   background: transparent;
-  color: #f87171;
+  color: var(--danger-hue);
   font-size: 11.5px;
   cursor: pointer;
   padding: 0;
@@ -1214,10 +1259,11 @@ section.docx > article {
 }
 
 .zh-advanced {
-  border: 1px solid var(--border-color);
-  border-radius: 9px;
+  border: 1px solid var(--card-border-color);
+  border-radius: 8px;
   padding: 10px 13px;
   font-size: 12.5px;
+  background: var(--card-bg);
 }
 
 .zh-advanced summary {
@@ -1250,14 +1296,14 @@ section.docx > article {
   border-radius: 8px;
   font-size: 12.5px;
   line-height: 1.5;
-  border: 1px solid rgba(16, 185, 129, 0.35);
-  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid color-mix(in srgb, var(--success-hue) 40%, var(--border-color));
+  background: color-mix(in srgb, var(--success-hue) 10%, var(--card-bg));
   color: var(--text-color);
 }
 
 .zh-test-result.error {
-  border-color: rgba(239, 68, 68, 0.45);
-  background: rgba(239, 68, 68, 0.12);
+  border-color: color-mix(in srgb, var(--danger-hue) 45%, var(--border-color));
+  background: color-mix(in srgb, var(--danger-hue) 10%, var(--card-bg));
 }
 
 .zh-modal-actions {
@@ -1272,7 +1318,7 @@ section.docx > article {
   height: 32px !important;
   padding: 0 15px !important;
   font-size: 12.5px !important;
-  border-radius: 7px !important;
+  border-radius: 6px !important;
 }
 
 /* History Tab */
@@ -1339,17 +1385,17 @@ section.docx > article {
   justify-content: space-between;
   gap: 12px;
   padding: 11px 14px;
-  border-radius: 9px;
-  border: 1px solid var(--border-color);
-  background: color-mix(in srgb, var(--bg-color) 42%, var(--card-bg));
+  border-radius: 8px;
+  border: 1px solid var(--card-border-color);
+  background: var(--card-bg);
   font-size: 12.5px;
   contain: layout style paint;
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
 .zh-item-card.zh-card-flash {
-  border-color: rgba(16, 185, 129, 0.75);
-  background: color-mix(in srgb, #10b981 14%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--success-hue) 65%, var(--border-color));
+  background: color-mix(in srgb, var(--success-hue) 10%, var(--card-bg));
 }
 
 .zh-item-main {
@@ -1399,7 +1445,7 @@ section.docx > article {
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--border-color);
-  background: var(--card-bg);
+  background: transparent;
   color: var(--text-color);
   font-size: 11.5px;
   cursor: pointer;
@@ -1408,35 +1454,36 @@ section.docx > article {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
 .zh-mini-btn:hover:not(:disabled) {
-  border-color: var(--primary-color);
+  background: var(--hover-tint);
+  border-color: color-mix(in srgb, var(--text-color) 25%, var(--border-color));
 }
 
 .zh-mini-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .zh-mini-btn-primary {
-  border-color: color-mix(in srgb, var(--primary-color) 55%, var(--border-color));
-  background: color-mix(in srgb, var(--primary-color) 16%, var(--card-bg));
-  color: color-mix(in srgb, var(--primary-color) 65%, var(--text-color));
+  border-color: color-mix(in srgb, var(--primary-color) 45%, var(--border-color));
+  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+  color: var(--primary-color);
   font-weight: 500;
 }
 
 .zh-mini-btn-primary:hover:not(:disabled) {
   background: var(--primary-color);
   border-color: var(--primary-color);
-  color: #ffffff;
+  color: var(--primary-fg);
 }
 
 .zh-mini-btn-done {
-  border-color: rgba(16, 185, 129, 0.55) !important;
-  background: rgba(16, 185, 129, 0.18) !important;
-  color: #34d399 !important;
+  border-color: color-mix(in srgb, var(--success-hue) 50%, var(--border-color)) !important;
+  background: color-mix(in srgb, var(--success-hue) 14%, transparent) !important;
+  color: var(--success-hue) !important;
   opacity: 1 !important;
 }
 
@@ -1457,21 +1504,21 @@ section.docx > article {
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--border-color);
-  background: var(--card-bg);
+  background: var(--badge-bg);
   color: var(--muted-text);
   white-space: nowrap;
 }
 
 .zh-cli-pill.ready {
-  border-color: rgba(16, 185, 129, 0.45);
-  background: rgba(16, 185, 129, 0.14);
-  color: #34d399;
+  border-color: color-mix(in srgb, var(--success-hue) 40%, var(--border-color));
+  background: color-mix(in srgb, var(--success-hue) 12%, transparent);
+  color: var(--success-hue);
 }
 
 .zh-cli-pill.missing {
-  border-color: rgba(245, 158, 11, 0.45);
-  background: rgba(245, 158, 11, 0.14);
-  color: #fbbf24;
+  border-color: color-mix(in srgb, var(--warn-hue) 40%, var(--border-color));
+  background: color-mix(in srgb, var(--warn-hue) 12%, transparent);
+  color: var(--warn-hue);
 }
 
 .zh-empty-hint {
@@ -1480,17 +1527,10 @@ section.docx > article {
   text-align: center;
   padding: 24px 12px;
   border: 1px dashed var(--border-color);
-  border-radius: 9px;
+  border-radius: 8px;
 }
 
 @media (max-width: 480px) {
-  .zh-modal-backdrop {
-    padding: 8px;
-  }
-  .zh-modal-card {
-    width: 96vw;
-    height: 92vh;
-  }
   .zh-grid-2 {
     grid-template-columns: 1fr;
   }

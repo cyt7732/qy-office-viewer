@@ -4,6 +4,16 @@
 
 ---
 
+## [v1.4.5] - 2026-12-31
+
+### 视觉与主题融合 (UI & Theming)
+- **全面对齐 Antigravity 原生深浅色主题，实现无缝一体化视觉** (`sidecars/panel/styles.css`, `sidecars/panel/index.html`, `sidecars/panel/app.js`)：
+  - 将「自动中文会话标题」管理界面从带黑框遮罩的弹窗改为直接铺满侧边栏的原生二级视图（左上角「返回」切回文档预览，内容区按 760px 居中可读列铺展，与 Antigravity 原生界面浑然一体且零额外遮罩开销）；
+  - 全面对接 Antigravity 宿主注入的原生 CSS Token（`--background`、`--card`、`--card-border`、`--border`、`--secondary`、`--muted`、`--foreground`、`--muted-foreground`、`--primary`、`--primary-foreground`、`--error`、`--font-family`）及原生细滚动条样式；
+  - 新增宿主 `theme-change` 亮度感知并自动同步 `data-theme` 与 `color-scheme`（浅色/深色自动切换 `<select>` 菜单、滚动条、Toast、按钮文字与语义状态色，消除浅色/深色模式下的硬编码色差）。
+
+---
+
 ## [v1.4.4] - 2026-12-31
 
 ### 性能优化 (Performance)

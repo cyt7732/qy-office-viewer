@@ -129,6 +129,7 @@ qy-office-viewer/
 
 | 版本 | 发布日期 | 核心亮点 |
 | :--- | :--- | :--- |
+| **[v1.4.5](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.5)** | 2026-12-31 | 管理界面升级为全屏原生二级视图并全面对齐 Antigravity 宿主深浅色 Token 与 `color-scheme`，彻底消除外挂弹窗割裂感与浅/深色硬编码色差 |
 | **[v1.4.4](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.4)** | 2026-12-31 | 移除全屏与 PDF 徽标 `backdrop-filter` 模糊瓶颈，引入 `contain` / GPU 合成层隔离与动态 `Ctrl+滚轮` 监听，显著提升面板与文档滚动帧率 |
 | **[v1.4.3](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.3)** | 2026-12-31 | 管理浮层扩宽拉高至 720×800 自适应大视窗并加大字号，转换记录按对话创建时间稳定排序，单条「模型润色」新增前置旋转加载环与原地无跳动刷新 |
 | **[v1.4.2](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.2)** | 2026-12-31 | 接入 `agy` CLI 常驻 `stream-json` 无头引擎（免冷启动、复用提示词缓存、彻底 0 弹窗与 0 侧边栏残留），并在历史记录每条「还原」下方新增一键「模型润色」按钮 |

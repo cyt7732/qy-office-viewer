@@ -2940,9 +2940,35 @@ function initZhTitleUI() {
 }
 
 // ---------------------------------------------------------------------------
+// Host Light/Dark Theme Synchronization (Matches Antigravity Native Surface)
+// ---------------------------------------------------------------------------
+function syncHostColorScheme() {
+  try {
+    const bg = getComputedStyle(document.body).backgroundColor || '';
+    const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (m) {
+      const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+      document.documentElement.dataset.theme = lum < 0.5 ? 'dark' : 'light';
+      return;
+    }
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = prefersDark ? 'dark' : 'light';
+  } catch {
+    // ignore theme probe error
+  }
+}
+
+window.addEventListener('message', (event) => {
+  if (event.data?.type === 'theme-change') {
+    requestAnimationFrame(syncHostColorScheme);
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
 document.addEventListener('DOMContentLoaded', () => {
+  syncHostColorScheme();
   initEvents();
   lastKnownSearch = window.location.search || '';
   syncWithUrl(true);

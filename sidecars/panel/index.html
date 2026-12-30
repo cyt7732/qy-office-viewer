@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Office 预览</title>
-  <link rel="stylesheet" href="/styles.css?v=1.4.4">
+  <link rel="stylesheet" href="/styles.css?v=1.4.5">
   <!-- Antigravity Host Bridge -->
   <script src="/preload.js"></script>
 </head>
@@ -136,15 +136,20 @@
     <pre id="text-view" style="display: none;"></pre>
   </main>
 
-  <!-- Automatic Chinese Title Manager Modal -->
+  <!-- Automatic Chinese Title Native Full-Pane View -->
   <div id="zh-title-modal" class="zh-modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="zh-modal-title">
     <div class="zh-modal-card">
       <div class="zh-modal-header">
         <div class="zh-modal-title-wrap">
+          <button id="btn-zh-close" class="zh-back-btn" title="返回预览 (Esc)" aria-label="返回预览">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+            <span>返回</span>
+          </button>
           <span id="zh-modal-title" class="zh-modal-title">自动中文会话标题</span>
           <span id="zh-modal-badge" class="zh-badge">加载中</span>
         </div>
-        <button id="btn-zh-close" class="zh-close-btn" title="关闭 (Esc)" aria-label="关闭">×</button>
       </div>
 
       <div class="zh-tabs" role="tablist">
@@ -308,6 +313,6 @@
   <div id="toast" class="toast" style="display: none;"></div>
 
   <!-- Frontend Logic -->
-  <script src="/app.js?v=1.4.4"></script>
+  <script src="/app.js?v=1.4.5"></script>
 </body>
 </html>
