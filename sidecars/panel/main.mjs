@@ -145,7 +145,7 @@ app.api('/api/status', () => {
   const zhStatus = zhTitleService.getStatus();
   return {
     name: 'qy-office-viewer',
-    version: '1.4.3',
+    version: '1.4.4',
     node: process.version,
     platform: `${platform()} ${release()}`,
     uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),

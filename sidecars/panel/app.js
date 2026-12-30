@@ -2178,8 +2178,10 @@ function initEvents() {
   $('btn-zoom-reset').addEventListener('click', resetZoom);
   $('btn-zoom-fit').addEventListener('click', fitCurrentToWidth);
 
-  // Ctrl/Cmd + Wheel zoom for DOCX and PDF (plain wheel triggers zero network calls)
-  $('viewport-container').addEventListener('wheel', (e) => {
+  // Ctrl/Cmd + Wheel zoom for DOCX and PDF: attach non-passive wheel listener ONLY
+  // while Ctrl/Meta is held so normal scrolling stays 100% on Chromium's GPU compositor thread!
+  const viewportEl = $('viewport-container');
+  const handleCtrlWheelZoom = (e) => {
     if (e.ctrlKey || e.metaKey) {
       const isDocx = $('docx-wrapper').style.display !== 'none';
       const isPdf = $('pdf-wrapper').style.display !== 'none';
@@ -2189,7 +2191,27 @@ function initEvents() {
         updateZoom(currentZoom + step);
       }
     }
-  }, { passive: false });
+  };
+  let zoomWheelBound = false;
+  const bindZoomWheel = () => {
+    if (!zoomWheelBound && viewportEl) {
+      viewportEl.addEventListener('wheel', handleCtrlWheelZoom, { passive: false });
+      zoomWheelBound = true;
+    }
+  };
+  const unbindZoomWheel = () => {
+    if (zoomWheelBound && viewportEl) {
+      viewportEl.removeEventListener('wheel', handleCtrlWheelZoom, { passive: false });
+      zoomWheelBound = false;
+    }
+  };
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Control' || e.key === 'Meta') bindZoomWheel();
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'Control' || e.key === 'Meta') unbindZoomWheel();
+  });
+  window.addEventListener('blur', unbindZoomWheel);
 
   setupDragAndDrop();
 

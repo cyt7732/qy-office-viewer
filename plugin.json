@@ -1,7 +1,7 @@
 {
   "name": "qy-office-viewer",
   "displayName": "Office 预览",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "Office 文档侧边栏离线预览、本地程序联动与自动中文会话标题",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/cyt7732/qy-office-viewer"

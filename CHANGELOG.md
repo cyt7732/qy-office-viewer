@@ -4,6 +4,16 @@
 
 ---
 
+## [v1.4.4] - 2026-12-31
+
+### 性能优化 (Performance)
+- **根治侧边栏与管理浮层低帧率卡顿** (`sidecars/panel/styles.css`, `sidecars/panel/app.js`)：
+  - 移除全屏遮罩（`.zh-modal-backdrop`）的 `backdrop-filter: blur(6px)` 与 PDF 页码徽标的 `backdrop-filter: blur(4px)`，消除 Electron 嵌套 iframe 合成器每帧全屏高斯模糊重算的性能瓶颈；
+  - 为弹窗、滚动列表、每条记录卡片及旋转加载环补充 `contain` 绘制隔离与独立 GPU 合成层（`transform: translateZ(0)` / `will-change`），大幅收窄滚轮与动画重绘区域；
+  - 将文档视口的非 passive `wheel` 缩放监听改为仅在按下 `Ctrl`/`Cmd` 时动态挂载，恢复日常文档滚动的 Chromium 合成器线程满帧滚动。
+
+---
+
 ## [v1.4.3] - 2026-12-31
 
 ### 优化与体验打磨 (UI & UX)
