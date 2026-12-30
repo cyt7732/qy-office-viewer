@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Office 预览</title>
-  <link rel="stylesheet" href="/styles.css?v=1.4.2">
+  <link rel="stylesheet" href="/styles.css?v=1.4.3">
   <!-- Antigravity Host Bridge -->
   <script src="/preload.js"></script>
 </head>
@@ -279,7 +279,7 @@
             <button type="button" id="btn-zh-batch" class="primary-btn-compact zh-btn-md" disabled>批量转为中文</button>
           </div>
 
-          <div id="zh-scan-box" class="zh-list-section" style="display: none;">
+          <div id="zh-scan-box" class="zh-list-section zh-scan-section" style="display: none;">
             <div class="zh-section-head">
               <span id="zh-scan-summary">扫描结果</span>
               <label class="zh-select-all">
@@ -290,9 +290,9 @@
             <div id="zh-scan-list" class="zh-scroll-list"></div>
           </div>
 
-          <div class="zh-list-section">
+          <div class="zh-list-section zh-records-section">
             <div class="zh-section-head">
-              <span>最近自动转换记录</span>
+              <span>转换记录（按对话创建时间排序）</span>
               <span id="zh-records-meta" class="zh-muted-inline"></span>
             </div>
             <div id="zh-records-list" class="zh-scroll-list">
@@ -308,6 +308,6 @@
   <div id="toast" class="toast" style="display: none;"></div>
 
   <!-- Frontend Logic -->
-  <script src="/app.js?v=1.4.2"></script>
+  <script src="/app.js?v=1.4.3"></script>
 </body>
 </html>

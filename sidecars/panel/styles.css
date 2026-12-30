@@ -829,15 +829,15 @@ section.docx > article {
 .zh-modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 23, 0.56);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: rgba(2, 6, 23, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   z-index: 900;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  padding: 42px 12px 16px;
-  overflow-y: auto;
+  padding: 14px;
+  overflow: hidden;
   animation: zhBackdropIn 0.16s ease;
 }
 
@@ -847,16 +847,15 @@ section.docx > article {
 }
 
 .zh-modal-card {
-  width: 100%;
-  max-width: 440px;
-  max-height: calc(100vh - 58px);
+  width: min(95vw, 720px);
+  height: min(90vh, 800px);
   display: flex;
   flex-direction: column;
   background: var(--card-bg);
   color: var(--text-color);
-  border: 1px solid color-mix(in srgb, var(--border-color) 85%, var(--foreground, #fff) 15%);
-  border-radius: 12px;
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  border: 1px solid color-mix(in srgb, var(--border-color) 80%, var(--foreground, #fff) 20%);
+  border-radius: 14px;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.48), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
   overflow: hidden;
   user-select: text;
 }
@@ -865,26 +864,27 @@ section.docx > article {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 11px 14px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--border-color);
-  background: color-mix(in srgb, var(--card-bg) 92%, var(--primary-color) 8%);
+  background: color-mix(in srgb, var(--card-bg) 90%, var(--primary-color) 10%);
+  flex-shrink: 0;
 }
 
 .zh-modal-title-wrap {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .zh-modal-title {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.1px;
 }
 
 .zh-badge {
-  font-size: 10.5px;
-  padding: 1px 7px;
+  font-size: 11.5px;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid var(--border-color);
   background: var(--badge-bg);
@@ -898,18 +898,19 @@ section.docx > article {
 }
 
 .zh-close-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   border: none;
   background: transparent;
   color: var(--muted-text);
-  font-size: 17px;
+  font-size: 20px;
   line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .zh-close-btn:hover {
@@ -919,10 +920,11 @@ section.docx > article {
 
 .zh-tabs {
   display: flex;
-  gap: 4px;
-  padding: 6px 12px 0;
+  gap: 10px;
+  padding: 8px 18px 0;
   border-bottom: 1px solid var(--border-color);
   background: color-mix(in srgb, var(--bg-color) 35%, var(--card-bg));
+  flex-shrink: 0;
 }
 
 .zh-tab {
@@ -930,13 +932,13 @@ section.docx > article {
   border: none;
   background: transparent;
   color: var(--muted-text);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  padding: 7px 10px;
+  padding: 9px 12px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   border-bottom: 2px solid transparent;
   transition: color 0.15s ease, border-color 0.15s ease;
 }
@@ -951,61 +953,75 @@ section.docx > article {
 }
 
 .zh-tab-count {
-  font-size: 10px;
-  padding: 0 5px;
+  font-size: 11px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: var(--secondary-bg);
   color: var(--muted-text);
 }
 
 .zh-modal-body {
-  padding: 13px 14px 14px;
-  overflow-y: auto;
+  padding: 16px 18px 18px;
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .zh-tab-panel {
   display: none;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
 }
 
 .zh-tab-panel.active {
   display: flex;
 }
 
+#zh-panel-settings {
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+#zh-panel-history {
+  overflow: hidden;
+}
+
 .zh-setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
 }
 
 .zh-setting-row-card {
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: 13px 15px;
+  border-radius: 10px;
   border: 1px solid var(--border-color);
   background: color-mix(in srgb, var(--bg-color) 45%, var(--card-bg));
 }
 
 .zh-setting-label {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
 }
 
 .zh-setting-desc {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-text);
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 /* Toggle Switch */
 .zh-switch {
   position: relative;
   display: inline-block;
-  width: 36px;
-  height: 20px;
+  width: 40px;
+  height: 22px;
   flex-shrink: 0;
 }
 
@@ -1028,8 +1044,8 @@ section.docx > article {
 .zh-slider::before {
   content: "";
   position: absolute;
-  height: 14px;
-  width: 14px;
+  height: 16px;
+  width: 16px;
   left: 2px;
   top: 2px;
   border-radius: 50%;
@@ -1044,17 +1060,17 @@ section.docx > article {
 }
 
 .zh-switch input:checked + .zh-slider::before {
-  transform: translateX(16px);
+  transform: translateX(18px);
 }
 
 .zh-field-group {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 9px;
 }
 
 .zh-field-label {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--muted-text);
 }
@@ -1062,9 +1078,9 @@ section.docx > article {
 .zh-segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 8px;
+  gap: 5px;
+  padding: 4px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--bg-color) 60%, var(--card-bg));
   border: 1px solid var(--border-color);
 }
@@ -1075,9 +1091,9 @@ section.docx > article {
 
 .zh-seg-btn {
   border: none;
-  border-radius: 6px;
-  padding: 6px 8px;
-  font-size: 11.5px;
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 12.5px;
   font-weight: 500;
   background: transparent;
   color: var(--muted-text);
@@ -1088,15 +1104,15 @@ section.docx > article {
 .zh-seg-btn.active {
   background: var(--primary-color);
   color: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 
 .zh-hint-box {
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--muted-text);
-  padding: 8px 10px;
-  border-radius: 7px;
+  padding: 11px 13px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--bg-color) 40%, var(--card-bg));
   border: 1px dashed var(--border-color);
 }
@@ -1104,9 +1120,9 @@ section.docx > article {
 .zh-llm-box {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 10px 11px;
-  border-radius: 8px;
+  gap: 11px;
+  padding: 13px 15px;
+  border-radius: 10px;
   border: 1px solid var(--border-color);
   background: color-mix(in srgb, var(--bg-color) 42%, var(--card-bg));
 }
@@ -1115,17 +1131,17 @@ section.docx > article {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
 }
 
 .zh-preset-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-text);
 }
 
 .zh-preset-chip {
-  font-size: 10.5px;
-  padding: 2px 8px;
+  font-size: 11.5px;
+  padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-color);
   background: var(--card-bg);
@@ -1142,14 +1158,14 @@ section.docx > article {
 .zh-grid-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 10px;
 }
 
 .zh-input-label {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 11px;
+  gap: 5px;
+  font-size: 12px;
   color: var(--muted-text);
 }
 
@@ -1162,13 +1178,13 @@ section.docx > article {
 
 .zh-input {
   width: 100%;
-  height: 29px;
-  padding: 0 8px;
-  border-radius: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
   border: 1px solid var(--border-color);
   background: var(--card-bg);
   color: var(--text-color);
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-family: inherit;
   outline: none;
   transition: border-color 0.15s ease;
@@ -1182,7 +1198,7 @@ section.docx > article {
   border: none;
   background: transparent;
   color: #f87171;
-  font-size: 10.5px;
+  font-size: 11.5px;
   cursor: pointer;
   padding: 0;
 }
@@ -1192,22 +1208,22 @@ section.docx > article {
 }
 
 .zh-hint-text {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--muted-text);
-  line-height: 1.4;
+  line-height: 1.5;
 }
 
 .zh-muted-inline {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--muted-text);
   font-weight: 400;
 }
 
 .zh-advanced {
   border: 1px solid var(--border-color);
-  border-radius: 8px;
-  padding: 7px 10px;
-  font-size: 11.5px;
+  border-radius: 9px;
+  padding: 10px 13px;
+  font-size: 12.5px;
 }
 
 .zh-advanced summary {
@@ -1220,26 +1236,26 @@ section.docx > article {
 .zh-advanced-body {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  margin-top: 9px;
-  padding-top: 9px;
+  gap: 11px;
+  margin-top: 11px;
+  padding-top: 11px;
   border-top: 1px solid var(--border-color);
 }
 
 .zh-checkbox-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 11.5px;
+  gap: 8px;
+  font-size: 12.5px;
   color: var(--text-color);
   cursor: pointer;
 }
 
 .zh-test-result {
-  padding: 8px 10px;
-  border-radius: 7px;
-  font-size: 11.5px;
-  line-height: 1.45;
+  padding: 10px 13px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
   border: 1px solid rgba(16, 185, 129, 0.35);
   background: rgba(16, 185, 129, 0.1);
   color: var(--text-color);
@@ -1254,14 +1270,15 @@ section.docx > article {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  padding-top: 4px;
+  gap: 10px;
+  padding-top: 6px;
 }
 
 .zh-btn-md {
-  height: 28px !important;
-  padding: 0 12px !important;
-  font-size: 11.5px !important;
+  height: 32px !important;
+  padding: 0 15px !important;
+  font-size: 12.5px !important;
+  border-radius: 7px !important;
 }
 
 /* History Tab */
@@ -1269,29 +1286,42 @@ section.docx > article {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .zh-list-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  min-height: 0;
+}
+
+.zh-scan-section {
+  max-height: 38%;
+  flex-shrink: 0;
+}
+
+.zh-records-section {
+  flex: 1;
+  min-height: 0;
 }
 
 .zh-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--muted-text);
+  flex-shrink: 0;
 }
 
 .zh-select-all {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
+  gap: 5px;
+  font-size: 12px;
   font-weight: 400;
   cursor: pointer;
 }
@@ -1299,22 +1329,30 @@ section.docx > article {
 .zh-scroll-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 210px;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding-right: 2px;
+  padding-right: 4px;
 }
 
 .zh-item-card {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 7px;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 9px;
   border: 1px solid var(--border-color);
   background: color-mix(in srgb, var(--bg-color) 42%, var(--card-bg));
-  font-size: 11.5px;
+  font-size: 12.5px;
+  transition: border-color 0.25s ease, background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.zh-item-card.zh-card-flash {
+  border-color: rgba(16, 185, 129, 0.7);
+  background: color-mix(in srgb, #10b981 12%, var(--card-bg));
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.22);
 }
 
 .zh-item-main {
@@ -1322,23 +1360,26 @@ section.docx > article {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .zh-item-title-new {
+  font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--text-color);
   word-break: break-word;
 }
 
 .zh-item-title-old {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--muted-text);
   word-break: break-word;
 }
 
 .zh-item-meta {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted-text);
   display: flex;
   align-items: center;
@@ -1350,21 +1391,26 @@ section.docx > article {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
 .zh-mini-btn {
   flex-shrink: 0;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 5px;
+  height: 26px;
+  min-width: 82px;
+  padding: 0 10px;
+  border-radius: 6px;
   border: 1px solid var(--border-color);
   background: var(--card-bg);
   color: var(--text-color);
-  font-size: 10.5px;
+  font-size: 11.5px;
   cursor: pointer;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
@@ -1373,7 +1419,7 @@ section.docx > article {
 }
 
 .zh-mini-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
@@ -1390,9 +1436,27 @@ section.docx > article {
   color: #ffffff;
 }
 
+.zh-mini-btn-done {
+  border-color: rgba(16, 185, 129, 0.55) !important;
+  background: rgba(16, 185, 129, 0.18) !important;
+  color: #34d399 !important;
+  opacity: 1 !important;
+}
+
+.zh-btn-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.8px solid currentColor;
+  border-top-color: transparent;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: spin 0.7s linear infinite;
+}
+
 .zh-cli-pill {
-  font-size: 10px;
-  padding: 1px 6px;
+  font-size: 11px;
+  padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--border-color);
   background: var(--card-bg);
@@ -1413,10 +1477,23 @@ section.docx > article {
 }
 
 .zh-empty-hint {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--muted-text);
   text-align: center;
-  padding: 18px 8px;
+  padding: 24px 12px;
   border: 1px dashed var(--border-color);
-  border-radius: 7px;
+  border-radius: 9px;
+}
+
+@media (max-width: 480px) {
+  .zh-modal-backdrop {
+    padding: 8px;
+  }
+  .zh-modal-card {
+    width: 96vw;
+    height: 92vh;
+  }
+  .zh-grid-2 {
+    grid-template-columns: 1fr;
+  }
 }

@@ -129,6 +129,7 @@ qy-office-viewer/
 
 | 版本 | 发布日期 | 核心亮点 |
 | :--- | :--- | :--- |
+| **[v1.4.3](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.3)** | 2026-12-31 | 管理浮层扩宽拉高至 720×800 自适应大视窗并加大字号，转换记录按对话创建时间稳定排序，单条「模型润色」新增前置旋转加载环与原地无跳动刷新 |
 | **[v1.4.2](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.2)** | 2026-12-31 | 接入 `agy` CLI 常驻 `stream-json` 无头引擎（免冷启动、复用提示词缓存、彻底 0 弹窗与 0 侧边栏残留），并在历史记录每条「还原」下方新增一键「模型润色」按钮 |
 | **[v1.4.1](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.1)** | 2026-12-31 | 自动中文会话标题默认直调 Antigravity 内置轻模型（`flash_lite`/`flash`），免配外部 API Key、结合首句语境润色、隐身执行跑完即删零残留，并支持 12 条/次打包批改 |
 | **[v1.4.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.0)** | 2026-12-31 | 集成事件驱动「自动中文会话标题」Sidecar 服务（免 Key 双源自动降级 + 专有词保护 + 可选轻模型语境润色 + 面板设置抽屉与历史批量转换/单条还原） |

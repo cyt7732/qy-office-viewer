@@ -2398,11 +2398,184 @@ function renderZhStatus(status) {
   renderZhRecordsList(status.recentRecords || []);
 }
 
+function setButtonLoading(btn, label) {
+  btn.replaceChildren();
+  const spinner = document.createElement('span');
+  spinner.className = 'zh-btn-spinner';
+  spinner.setAttribute('aria-hidden', 'true');
+  const text = document.createElement('span');
+  text.textContent = label;
+  btn.appendChild(spinner);
+  btn.appendChild(text);
+}
+
+function updateZhTranslatedCounter() {
+  const records = zhTitleUiState.status?.recentRecords || [];
+  const translatedCount = records.filter((r) => r.status === 'translated').length;
+  const countEl = $('zh-history-count');
+  if (countEl) countEl.textContent = String(translatedCount);
+}
+
+function renderZhRecordCard(rec) {
+  const card = document.createElement('div');
+  card.className = 'zh-item-card';
+  card.dataset.recordId = rec.id;
+
+  const main = document.createElement('div');
+  main.className = 'zh-item-main';
+
+  const newTitle = document.createElement('div');
+  newTitle.className = 'zh-item-title-new';
+
+  const oldTitle = document.createElement('div');
+  oldTitle.className = 'zh-item-title-old';
+
+  const meta = document.createElement('div');
+  meta.className = 'zh-item-meta';
+
+  main.appendChild(newTitle);
+  main.appendChild(oldTitle);
+  main.appendChild(meta);
+  card.appendChild(main);
+
+  const actionsCol = document.createElement('div');
+  actionsCol.className = 'zh-item-actions';
+
+  const revertBtn = document.createElement('button');
+  revertBtn.type = 'button';
+  revertBtn.className = 'zh-mini-btn';
+
+  const polishBtn = document.createElement('button');
+  polishBtn.type = 'button';
+  polishBtn.className = 'zh-mini-btn zh-mini-btn-primary';
+  polishBtn.title = '结合原英文标题与首句语境，直接调用轻模型重新润色';
+
+  let currentRec = rec;
+  let doneResetTimer = null;
+
+  const applyRecordView = (r, { keepPolishDone = false } = {}) => {
+    currentRec = r;
+    const isReverted = r.status === 'reverted';
+    newTitle.textContent = isReverted
+      ? `${r.sourceTitle}（已还原）`
+      : r.translatedTitle;
+    oldTitle.textContent = isReverted
+      ? `原译文：${r.translatedTitle}`
+      : `原标题：${r.sourceTitle}`;
+
+    const createdLabel = r.conversationCreatedAt ? `创建于 ${formatDate(r.conversationCreatedAt)}` : '';
+    const updatedLabel = r.updatedAt ? `更新 ${formatDate(r.updatedAt)}` : '';
+    const parts = [r.provider || 'free', createdLabel || updatedLabel].filter(Boolean);
+    meta.textContent = parts.join(' · ');
+
+    if (isReverted) {
+      revertBtn.textContent = '已还原';
+      revertBtn.disabled = true;
+    } else {
+      revertBtn.textContent = '还原';
+      revertBtn.disabled = false;
+    }
+
+    if (!keepPolishDone) {
+      polishBtn.classList.remove('zh-mini-btn-done');
+      polishBtn.textContent = '模型润色';
+      polishBtn.disabled = false;
+    }
+  };
+
+  applyRecordView(rec);
+
+  revertBtn.addEventListener('click', async () => {
+    if (doneResetTimer) {
+      clearTimeout(doneResetTimer);
+      doneResetTimer = null;
+    }
+    revertBtn.disabled = true;
+    polishBtn.disabled = true;
+    setButtonLoading(revertBtn, '还原中');
+    try {
+      const res = await callApi('/api/zh-title/revert', {
+        method: 'POST',
+        body: { conversationId: currentRec.id },
+      });
+      const updated = res?.record || { ...currentRec, status: 'reverted', updatedAt: Date.now() };
+      applyRecordView(updated);
+      const list = zhTitleUiState.status?.recentRecords || [];
+      const idx = list.findIndex((item) => item.id === updated.id);
+      if (idx !== -1) list[idx] = updated;
+      updateZhTranslatedCounter();
+      toast('已还原原英文标题（后续不再自动修改该会话）', 'success');
+    } catch (err) {
+      toast(`还原失败: ${err.message}`, 'error');
+      applyRecordView(currentRec);
+    }
+  });
+
+  polishBtn.addEventListener('click', async () => {
+    if (doneResetTimer) {
+      clearTimeout(doneResetTimer);
+      doneResetTimer = null;
+    }
+    polishBtn.disabled = true;
+    revertBtn.disabled = true;
+    polishBtn.classList.remove('zh-mini-btn-done');
+    setButtonLoading(polishBtn, '润色中');
+    try {
+      const res = await callApi('/api/zh-title/polish', {
+        method: 'POST',
+        body: { conversationId: currentRec.id },
+      });
+      const updated = res?.record || currentRec;
+      // Update strictly in-place without reordering or resetting scrollTop!
+      applyRecordView(updated, { keepPolishDone: true });
+      polishBtn.classList.add('zh-mini-btn-done');
+      polishBtn.textContent = '✓ 润色完成';
+      polishBtn.disabled = false;
+
+      card.classList.remove('zh-card-flash');
+      void card.offsetWidth;
+      card.classList.add('zh-card-flash');
+      setTimeout(() => card.classList.remove('zh-card-flash'), 1600);
+
+      const list = zhTitleUiState.status?.recentRecords || [];
+      const idx = list.findIndex((item) => item.id === updated.id);
+      if (idx !== -1) list[idx] = updated;
+      updateZhTranslatedCounter();
+
+      // Update CLI status pill quietly if worker became warm
+      const cliPill = $('zh-cli-status');
+      if (cliPill && updated.provider?.startsWith('agy-cli:')) {
+        cliPill.classList.remove('missing');
+        cliPill.classList.add('ready');
+        cliPill.textContent = 'CLI 常驻热机';
+      }
+
+      const elapsedLabel = res?.elapsedMs ? ` · ${(res.elapsedMs / 1000).toFixed(1)}s` : '';
+      toast(`润色完成：${updated.translatedTitle}${elapsedLabel}`, 'success');
+
+      doneResetTimer = setTimeout(() => {
+        doneResetTimer = null;
+        polishBtn.classList.remove('zh-mini-btn-done');
+        polishBtn.textContent = '模型润色';
+      }, 2200);
+    } catch (err) {
+      toast(`模型润色失败: ${err.message}`, 'error');
+      applyRecordView(currentRec);
+    }
+  });
+
+  actionsCol.appendChild(revertBtn);
+  actionsCol.appendChild(polishBtn);
+  card.appendChild(actionsCol);
+  return card;
+}
+
 function renderZhRecordsList(records) {
   const listEl = $('zh-records-list');
   const metaEl = $('zh-records-meta');
   if (!listEl) return;
 
+  const prevScrollTop = listEl.scrollTop;
   listEl.innerHTML = '';
   if (metaEl) metaEl.textContent = records.length > 0 ? `共 ${records.length} 条` : '';
 
@@ -2415,95 +2588,10 @@ function renderZhRecordsList(records) {
   }
 
   for (const rec of records) {
-    const card = document.createElement('div');
-    card.className = 'zh-item-card';
-
-    const main = document.createElement('div');
-    main.className = 'zh-item-main';
-
-    const newTitle = document.createElement('div');
-    newTitle.className = 'zh-item-title-new';
-    newTitle.textContent = rec.status === 'reverted'
-      ? `${rec.sourceTitle}（已还原）`
-      : rec.translatedTitle;
-
-    const oldTitle = document.createElement('div');
-    oldTitle.className = 'zh-item-title-old';
-    oldTitle.textContent = rec.status === 'reverted'
-      ? `原译文：${rec.translatedTitle}`
-      : `原标题：${rec.sourceTitle}`;
-
-    const meta = document.createElement('div');
-    meta.className = 'zh-item-meta';
-    meta.textContent = `${rec.provider || 'free'} · ${formatDate(rec.updatedAt)}`;
-
-    main.appendChild(newTitle);
-    main.appendChild(oldTitle);
-    main.appendChild(meta);
-    card.appendChild(main);
-
-    const actionsCol = document.createElement('div');
-    actionsCol.className = 'zh-item-actions';
-
-    const revertBtn = document.createElement('button');
-    revertBtn.type = 'button';
-    revertBtn.className = 'zh-mini-btn';
-    if (rec.status === 'reverted') {
-      revertBtn.textContent = '已还原';
-      revertBtn.disabled = true;
-    } else {
-      revertBtn.textContent = '还原';
-      revertBtn.addEventListener('click', async () => {
-        revertBtn.disabled = true;
-        polishBtn.disabled = true;
-        revertBtn.textContent = '还原中...';
-        try {
-          await callApi('/api/zh-title/revert', {
-            method: 'POST',
-            body: { conversationId: rec.id },
-          });
-          toast('已还原原英文标题（后续不再自动修改该会话）', 'success');
-          await refreshZhTitleStatus();
-        } catch (err) {
-          toast(`还原失败: ${err.message}`, 'error');
-          revertBtn.disabled = false;
-          polishBtn.disabled = false;
-          revertBtn.textContent = '还原';
-        }
-      });
-    }
-
-    const polishBtn = document.createElement('button');
-    polishBtn.type = 'button';
-    polishBtn.className = 'zh-mini-btn zh-mini-btn-primary';
-    polishBtn.textContent = '模型润色';
-    polishBtn.title = '结合原英文标题与首句语境，直接调用轻模型重新润色';
-    polishBtn.addEventListener('click', async () => {
-      polishBtn.disabled = true;
-      revertBtn.disabled = true;
-      polishBtn.textContent = '润色中...';
-      try {
-        const res = await callApi('/api/zh-title/polish', {
-          method: 'POST',
-          body: { conversationId: rec.id },
-        });
-        const newT = res?.record?.translatedTitle || '';
-        const prov = res?.record?.provider || '';
-        toast(`已润色：${newT}${prov ? `（${prov}）` : ''}`, 'success');
-        await refreshZhTitleStatus();
-      } catch (err) {
-        toast(`模型润色失败: ${err.message}`, 'error');
-        polishBtn.disabled = false;
-        if (rec.status !== 'reverted') revertBtn.disabled = false;
-        polishBtn.textContent = '模型润色';
-      }
-    });
-
-    actionsCol.appendChild(revertBtn);
-    actionsCol.appendChild(polishBtn);
-    card.appendChild(actionsCol);
-    listEl.appendChild(card);
+    listEl.appendChild(renderZhRecordCard(rec));
   }
+
+  listEl.scrollTop = prevScrollTop;
 }
 
 function renderZhScanResults(candidates) {

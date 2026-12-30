@@ -145,7 +145,7 @@ app.api('/api/status', () => {
   const zhStatus = zhTitleService.getStatus();
   return {
     name: 'qy-office-viewer',
-    version: '1.4.2',
+    version: '1.4.3',
     node: process.version,
     platform: `${platform()} ${release()}`,
     uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
@@ -164,7 +164,10 @@ app.api('/api/status', () => {
 // ---------------------------------------------------------------------------
 // Automatic Chinese Conversation Title APIs
 // ---------------------------------------------------------------------------
-app.api('/api/zh-title/status', () => zhTitleService.getStatus(), 'GET');
+app.api('/api/zh-title/status', async () => {
+  await zhTitleService.ensureRecordCreationTimes();
+  return zhTitleService.getStatus();
+}, 'GET');
 
 app.api('/api/zh-title/config', (data) => {
   try {

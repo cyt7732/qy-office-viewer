@@ -1572,6 +1572,8 @@ export class ZhTitleService {
     );
 
     this.lastSeenTitle.set(conv.id, newTitle);
+    const prevRec = this.state.records[conv.id];
+    const convCreatedAt = Date.parse(conv.metadata?.createTime || '') || prevRec?.conversationCreatedAt || Date.now();
     const record = {
       id: conv.id,
       sourceTitle: currentTitle,
@@ -1579,6 +1581,7 @@ export class ZhTitleService {
       provider: result.provider,
       source,
       status: 'translated',
+      conversationCreatedAt: convCreatedAt,
       updatedAt: Date.now(),
     };
     this.state.records[conv.id] = record;
@@ -1669,11 +1672,18 @@ export class ZhTitleService {
         id: conv.id,
         title,
         summary: summary.replace(/\s+/g, ' ').slice(0, 100),
+        createTime: conv.metadata?.createTime || '',
         updateTime: conv.state?.updateTime || conv.metadata?.createTime || '',
         archived: Boolean(conv.annotations?.archived),
         previouslyReverted: this.state.records[conv.id]?.status === 'reverted',
       });
     }
+
+    candidates.sort((a, b) => {
+      const aTs = Date.parse(a.createTime || a.updateTime || '') || 0;
+      const bTs = Date.parse(b.createTime || b.updateTime || '') || 0;
+      return bTs - aTs;
+    });
 
     return {
       ok: true,
@@ -1876,6 +1886,7 @@ export class ZhTitleService {
       );
 
       this.lastSeenTitle.set(id, newTitle);
+      const convCreatedAt = Date.parse(conv.metadata?.createTime || '') || prevRec?.conversationCreatedAt || Date.now();
       const record = {
         id,
         sourceTitle: prevRec?.sourceTitle || baseTitle,
@@ -1883,6 +1894,7 @@ export class ZhTitleService {
         provider: res.provider,
         source: 'polish',
         status: 'translated',
+        conversationCreatedAt: convCreatedAt,
         updatedAt: Date.now(),
       };
       this.state.records[id] = record;
@@ -2061,9 +2073,64 @@ export class ZhTitleService {
     };
   }
 
+  /**
+   * Backfills `conversationCreatedAt` on legacy records that were saved before
+   * v1.4.3 so the history list sorts strictly by conversation creation time
+   * and never jumps around after re-polishing or reverting.
+   */
+  async ensureRecordCreationTimes() {
+    if (!this.hasLsCredentials()) return;
+    const missing = Object.values(this.state.records).filter(
+      (r) => r && r.id && r.conversationCreatedAt === undefined
+    );
+    if (missing.length === 0) return;
+
+    try {
+      const all = await this.listAllTopLevelConversations({ includeArchived: true, maxItems: 300 });
+      const createMap = new Map();
+      for (const conv of all) {
+        const ts = Date.parse(conv.metadata?.createTime || '') || 0;
+        if (ts > 0) createMap.set(conv.id, ts);
+      }
+
+      let changed = false;
+      for (const rec of missing) {
+        let ts = createMap.get(rec.id) || 0;
+        if (!ts) {
+          try {
+            const conv = await callConversationService(
+              'GetConversation',
+              { conversationId: rec.id },
+              this.#lsOptions()
+            );
+            ts = Date.parse(conv?.metadata?.createTime || '') || 0;
+          } catch {
+            // conversation may have been deleted; mark 0 so we don't keep retrying
+            ts = 0;
+          }
+        }
+        this.state.records[rec.id] = {
+          ...rec,
+          conversationCreatedAt: ts,
+        };
+        changed = true;
+      }
+
+      if (changed) {
+        this.#saveState();
+      }
+    } catch (err) {
+      console.warn('[zh-title] 回填对话创建时间失败:', err.message);
+    }
+  }
+
   getStatus() {
-    const records = Object.values(this.state.records)
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const records = Object.values(this.state.records).sort((a, b) => {
+      const aCreate = Number(a?.conversationCreatedAt) || 0;
+      const bCreate = Number(b?.conversationCreatedAt) || 0;
+      if (aCreate !== bCreate) return bCreate - aCreate;
+      return String(a?.id || '').localeCompare(String(b?.id || ''));
+    });
 
     const translatedTotal = records.filter((r) => r.status === 'translated').length;
     const agyExe = findAgyCliExe();
@@ -2084,7 +2151,7 @@ export class ZhTitleService {
         translatedTotal,
         recordedTotal: records.length,
       },
-      recentRecords: records.slice(0, 30),
+      recentRecords: records.slice(0, 100),
       lastError: this.lastError,
     };
   }
