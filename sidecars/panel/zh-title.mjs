@@ -2,8 +2,10 @@
 // Event-driven Sidecar watcher using native fs.watch + local ConversationService RPC.
 // Zero external dependencies; works cross-platform on Windows, macOS, and Linux.
 
+import { spawn } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -16,6 +18,7 @@ import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 
 // ---------------------------------------------------------------------------
 // Constants & Defaults
@@ -96,12 +99,21 @@ const CATCHUP_WINDOW_MS = 15 * 60 * 1000;
 const WATCH_ACTIVITY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_CATCHUP_ITEMS = 5;
 const ANTIGRAVITY_BATCH_CHUNK_SIZE = 12;
+const AGY_WORKER_MAX_TURNS = 25;
+const AGY_WORKER_IDLE_MS = 20 * 60 * 1000;
+const VALID_AGY_CLI_MODELS = new Set([
+  'gemini-4-hydrogen-low',
+  'gemini-helium-low',
+  'gemini-4-carbon-low',
+]);
 
 export function createDefaultConfig() {
   return {
     enabled: true,
     provider: 'antigravity', // 'antigravity' | 'free' | 'llm'
-    antigravityModel: 'flash_lite', // 'flash_lite' | 'flash'
+    antigravityMode: 'agy_cli', // 'agy_cli' | 'desktop'
+    agyCliModel: 'gemini-4-hydrogen-low',
+    antigravityModel: 'flash_lite', // 'flash_lite' | 'flash' (for desktop mode)
     onlyWhenSummaryHasCjk: false,
     protectedTerms: [],
     llm: {
@@ -111,6 +123,43 @@ export function createDefaultConfig() {
       apiKey: '',
     },
   };
+}
+
+function canStatPath(p) {
+  if (!p) return false;
+  if (existsSync(p)) return true;
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findAgyCliExe(env = process.env, plat = process.platform) {
+  const candidates = [];
+  if (plat === 'win32') {
+    const localAppData = env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+    candidates.push(join(localAppData, 'agy', 'bin', 'agy.exe'));
+    const pathEntries = (env.PATH || env.Path || '').split(';').filter(Boolean);
+    for (const dir of pathEntries) {
+      candidates.push(join(dir, 'agy.exe'));
+      candidates.push(join(dir, 'agy.cmd'));
+    }
+  } else {
+    candidates.push(join(homedir(), '.local', 'bin', 'agy'));
+    candidates.push('/usr/local/bin/agy');
+    candidates.push('/opt/homebrew/bin/agy');
+    const pathEntries = (env.PATH || '').split(':').filter(Boolean);
+    for (const dir of pathEntries) {
+      candidates.push(join(dir, 'agy'));
+    }
+  }
+
+  for (const p of candidates) {
+    if (canStatPath(p)) return p;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -769,6 +818,268 @@ export async function translateItemsWithAntigravity(items, {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Persistent Headless Antigravity CLI Worker (`agy --input-format stream-json`)
+// Runs completely outside the Desktop App UI (0 desktop notifications, 0 sidebar
+// clutter) and stays warm across turns to skip cold startup & hit prompt cache.
+// ---------------------------------------------------------------------------
+export class AgyStreamWorker {
+  constructor({ cwdDir }) {
+    this.cwdDir = cwdDir;
+    this.child = null;
+    this.rl = null;
+    this.model = null;
+    this.turnCount = 0;
+    this.pending = null;
+    this.idleTimer = null;
+    this.queue = Promise.resolve();
+    this.lastStderr = '';
+    this.exitHookRegistered = false;
+  }
+
+  isRunning() {
+    return Boolean(this.child && !this.child.killed && this.child.exitCode === null);
+  }
+
+  #clearIdleTimer() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  #touchIdleTimer() {
+    this.#clearIdleTimer();
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.stop();
+    }, AGY_WORKER_IDLE_MS);
+    if (typeof this.idleTimer.unref === 'function') {
+      this.idleTimer.unref();
+    }
+  }
+
+  stop() {
+    this.#clearIdleTimer();
+    if (this.pending) {
+      const { reject, timer } = this.pending;
+      clearTimeout(timer);
+      this.pending = null;
+      reject(new Error('agy CLI 常驻进程已停止'));
+    }
+    if (this.rl) {
+      try {
+        this.rl.close();
+      } catch {
+        // ignore
+      }
+      this.rl = null;
+    }
+    if (this.child) {
+      const proc = this.child;
+      this.child = null;
+      try {
+        proc.stdin?.end();
+      } catch {
+        // ignore
+      }
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+    }
+    this.model = null;
+    this.turnCount = 0;
+  }
+
+  #ensureStarted(model) {
+    if (this.isRunning() && this.model === model && this.turnCount < AGY_WORKER_MAX_TURNS) {
+      return;
+    }
+
+    this.stop();
+
+    const agyExe = findAgyCliExe();
+    if (!agyExe) {
+      throw new Error('未检测到 agy CLI（请先安装 Antigravity CLI 或切换运行方式）');
+    }
+
+    if (!existsSync(this.cwdDir)) {
+      mkdirSync(this.cwdDir, { recursive: true });
+    }
+
+    const args = [
+      '--no-server',
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--model', model,
+    ];
+
+    const child = spawn(agyExe, args, {
+      cwd: this.cwdDir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    this.child = child;
+    this.model = model;
+    this.turnCount = 0;
+    this.lastStderr = '';
+
+    if (!this.exitHookRegistered) {
+      this.exitHookRegistered = true;
+      process.once('exit', () => this.stop());
+    }
+
+    child.stderr?.on('data', (chunk) => {
+      const s = chunk.toString('utf8').trim();
+      if (s) {
+        this.lastStderr = s.slice(-400);
+      }
+    });
+
+    child.stdin?.on('error', () => {
+      // handled via exit / pending rejection
+    });
+
+    const rl = createInterface({ input: child.stdout });
+    this.rl = rl;
+
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const ev = JSON.parse(trimmed);
+        if (ev?.event === 'result' && this.pending) {
+          const { resolve, reject, timer } = this.pending;
+          clearTimeout(timer);
+          this.pending = null;
+          if (ev.result?.status === 'SUCCESS') {
+            resolve(ev.result);
+          } else {
+            reject(new Error(ev.result?.error || `agy CLI 返回异常状态: ${ev.result?.status || 'UNKNOWN'}`));
+          }
+        }
+      } catch {
+        // ignore non-JSON diagnostic lines
+      }
+    });
+
+    const handleProcEnd = (reason) => {
+      if (this.child === child) {
+        this.child = null;
+        this.model = null;
+        this.turnCount = 0;
+      }
+      if (this.pending) {
+        const { reject, timer } = this.pending;
+        clearTimeout(timer);
+        this.pending = null;
+        reject(new Error(this.lastStderr || reason));
+      }
+    };
+
+    child.on('error', (err) => handleProcEnd(`agy CLI 启动失败: ${err.message}`));
+    child.on('close', (code) => handleProcEnd(`agy CLI 提前退出 (code=${code})`));
+  }
+
+  #sendTurn(content, { model, timeoutMs }) {
+    return new Promise((resolve, reject) => {
+      try {
+        this.#ensureStarted(model);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        if (this.pending) {
+          this.pending = null;
+        }
+        this.stop();
+        reject(new Error(`agy CLI 响应超时（${Math.round(timeoutMs / 1000)}s）`));
+      }, timeoutMs);
+
+      this.pending = { resolve, reject, timer };
+      this.turnCount += 1;
+      this.#touchIdleTimer();
+
+      try {
+        const payload = JSON.stringify({ event: 'user', message: { content } }) + '\n';
+        this.child.stdin.write(payload, 'utf8');
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending = null;
+        this.stop();
+        reject(err);
+      }
+    });
+  }
+
+  async translateItems(items, { model = 'gemini-4-hydrogen-low', timeoutMs = 35000 } = {}) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { map: new Map(), provider: `agy-cli:${model}` };
+    }
+
+    const targetModel = VALID_AGY_CLI_MODELS.has(model) ? model : 'gemini-4-hydrogen-low';
+    const runTask = async () => {
+      const isWarm = this.isRunning() && this.model === targetModel && this.turnCount > 0 && this.turnCount < AGY_WORKER_MAX_TURNS;
+      const payloadJson = JSON.stringify(
+        items.map((item) => ({
+          id: item.id,
+          title: String(item.title || '').trim(),
+          summary: String(item.summary || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+        }))
+      );
+      const prompt = isWarm
+        ? `继续按同样规则，禁止调用任何工具，严格只输出纯 JSON 对象（键为 id，值为 6~15 字地道简体中文标题）：\n${payloadJson}`
+        : buildAntigravityBatchPrompt(items);
+
+      const res = await this.#sendTurn(prompt, { model: targetModel, timeoutMs });
+      const replyText = String(res?.response || '').trim();
+      if (!replyText) {
+        throw new Error('agy CLI 未返回文本内容');
+      }
+
+      const resultMap = new Map();
+      const parsedJson = extractJsonObjectFromText(replyText);
+
+      if (parsedJson) {
+        for (const item of items) {
+          const rawVal = parsedJson[item.id];
+          if (typeof rawVal === 'string') {
+            const cleaned = cleanTranslatedTitle(rawVal);
+            if (cleaned && containsCjk(cleaned)) {
+              resultMap.set(item.id, cleaned);
+            }
+          }
+        }
+      } else if (items.length === 1) {
+        const cleaned = cleanTranslatedTitle(replyText);
+        if (cleaned && containsCjk(cleaned)) {
+          resultMap.set(items[0].id, cleaned);
+        }
+      }
+
+      if (resultMap.size === 0) {
+        throw new Error('agy CLI 输出无法解析为中文标题');
+      }
+
+      return {
+        map: resultMap,
+        provider: `agy-cli:${targetModel}`,
+        warm: isWarm,
+        cacheReadTokens: res?.usage?.cache_read_tokens ?? 0,
+      };
+    };
+
+    const next = this.queue.then(runTask, runTask);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+}
+
 export async function translateTitle(englishTitle, {
   summary = '',
   config = createDefaultConfig(),
@@ -777,7 +1088,31 @@ export async function translateTitle(englishTitle, {
   const protectedTerms = normalizeProtectedTerms(config?.protectedTerms);
 
   if (config?.provider === 'antigravity') {
-    if (antigravityCtx?.hasCredentials) {
+    const mode = config.antigravityMode === 'desktop' ? 'desktop' : 'agy_cli';
+
+    if (mode === 'agy_cli' && antigravityCtx?.agyWorker) {
+      try {
+        const { map, provider } = await antigravityCtx.agyWorker.translateItems(
+          [{ id: '0', title: englishTitle, summary }],
+          { model: config.agyCliModel || 'gemini-4-hydrogen-low', timeoutMs: 30000 }
+        );
+        const translated = map.get('0');
+        if (translated) {
+          return { title: translated, provider };
+        }
+        throw new Error('agy CLI 未返回有效中文标题');
+      } catch (cliErr) {
+        console.warn(`[zh-title] agy CLI 常驻无头润色失败，自动降级至免 Key 翻译: ${cliErr.message}`);
+        const fallback = await translateFree(englishTitle, protectedTerms);
+        return {
+          ...fallback,
+          provider: `${fallback.provider} (降级)`,
+          fallbackReason: cliErr.message,
+        };
+      }
+    }
+
+    if (mode === 'desktop' && antigravityCtx?.hasCredentials) {
       try {
         const { map, provider } = await translateItemsWithAntigravity(
           [{ id: '0', title: englishTitle, summary }],
@@ -795,7 +1130,7 @@ export async function translateTitle(englishTitle, {
         }
         throw new Error('内置模型未返回有效中文标题');
       } catch (agErr) {
-        console.warn(`[zh-title] Antigravity 内置模型失败，自动降级至免 Key 翻译: ${agErr.message}`);
+        console.warn(`[zh-title] Antigravity 桌面内置模型失败，自动降级至免 Key 翻译: ${agErr.message}`);
         const fallback = await translateFree(englishTitle, protectedTerms);
         return {
           ...fallback,
@@ -804,11 +1139,12 @@ export async function translateTitle(englishTitle, {
         };
       }
     }
+
     const fallback = await translateFree(englishTitle, protectedTerms);
     return {
       ...fallback,
       provider: `${fallback.provider} (降级)`,
-      fallbackReason: '缺少 Antigravity 本地接口凭据',
+      fallbackReason: mode === 'agy_cli' ? '未检测到 agy CLI' : '缺少 Antigravity 本地接口凭据',
     };
   }
 
@@ -864,6 +1200,7 @@ export class ZhTitleService {
     this.lastSeenTitle = new Map(); // id -> raw title from .pbtxt
     this.inFlightIds = new Set();
     this.activeWorkerIds = new Set();
+    this.agyWorker = new AgyStreamWorker({ cwdDir: join(dataDir, 'agy-cwd') });
     this.batchRunning = false;
     this.lastError = null;
     this.startedAt = Date.now();
@@ -895,6 +1232,7 @@ export class ZhTitleService {
       appDataDir: this.appDataDir,
       projectId: this.projectId,
       activeWorkerIds: this.activeWorkerIds,
+      agyWorker: this.agyWorker,
     };
   }
 
@@ -928,10 +1266,16 @@ export class ZhTitleService {
       const provider = ['antigravity', 'free', 'llm'].includes(raw.provider)
         ? raw.provider
         : defaults.provider;
+      const antigravityMode = raw.antigravityMode === 'desktop' ? 'desktop' : 'agy_cli';
+      const agyCliModel = VALID_AGY_CLI_MODELS.has(raw.agyCliModel)
+        ? raw.agyCliModel
+        : defaults.agyCliModel;
       const antigravityModel = raw.antigravityModel === 'flash' ? 'flash' : 'flash_lite';
       return {
         enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
         provider,
+        antigravityMode,
+        agyCliModel,
         antigravityModel,
         onlyWhenSummaryHasCjk: Boolean(raw.onlyWhenSummaryHasCjk),
         protectedTerms: Array.isArray(raw.protectedTerms)
@@ -1010,6 +1354,7 @@ export class ZhTitleService {
 
   stop() {
     this.#stopWatching();
+    this.agyWorker.stop();
     if (this.catchupTimer) {
       clearTimeout(this.catchupTimer);
       this.catchupTimer = null;
@@ -1365,13 +1710,16 @@ export class ZhTitleService {
           .slice(0, limit);
       }
 
-      // Fast chunked batching when using Antigravity built-in light model:
-      // translates up to 12 conversations per single ephemeral flash_lite call!
-      if (this.config.provider === 'antigravity' && this.hasLsCredentials() && targets.length > 0) {
+      // Fast chunked batching when using Antigravity built-in light model (agy CLI or Desktop):
+      // translates up to 12 conversations per single turn!
+      if (this.config.provider === 'antigravity' && targets.length > 0) {
+        const mode = this.config.antigravityMode === 'desktop' ? 'desktop' : 'agy_cli';
         for (let offset = 0; offset < targets.length; offset += ANTIGRAVITY_BATCH_CHUNK_SIZE) {
           const chunk = targets.slice(offset, offset + ANTIGRAVITY_BATCH_CHUNK_SIZE);
           const preMap = new Map();
-          let batchProvider = `antigravity:${this.config.antigravityModel || 'flash_lite'}`;
+          let batchProvider = mode === 'agy_cli'
+            ? `agy-cli:${this.config.agyCliModel || 'gemini-4-hydrogen-low'}`
+            : `antigravity:${this.config.antigravityModel || 'flash_lite'}`;
 
           try {
             const batchInput = chunk.map((c) => ({
@@ -1379,14 +1727,19 @@ export class ZhTitleService {
               title: String(c.annotations?.title || '').trim(),
               summary: String(c.state?.summary || '').trim(),
             }));
-            const batchOut = await translateItemsWithAntigravity(batchInput, {
-              model: this.config.antigravityModel || 'flash_lite',
-              lsOptions: this.#lsOptions(),
-              appDataDir: this.appDataDir,
-              projectId: this.projectId,
-              activeWorkerIds: this.activeWorkerIds,
-              timeoutMs: 35000,
-            });
+            const batchOut = mode === 'agy_cli'
+              ? await this.agyWorker.translateItems(batchInput, {
+                  model: this.config.agyCliModel || 'gemini-4-hydrogen-low',
+                  timeoutMs: 45000,
+                })
+              : await translateItemsWithAntigravity(batchInput, {
+                  model: this.config.antigravityModel || 'flash_lite',
+                  lsOptions: this.#lsOptions(),
+                  appDataDir: this.appDataDir,
+                  projectId: this.projectId,
+                  activeWorkerIds: this.activeWorkerIds,
+                  timeoutMs: 35000,
+                });
             batchProvider = batchOut.provider;
             for (const [cid, zhTitle] of batchOut.map.entries()) {
               preMap.set(cid, zhTitle);
@@ -1457,6 +1810,100 @@ export class ZhTitleService {
     }
   }
 
+  /**
+   * One-click AI model re-polish for any existing conversation/record without
+   * having to revert first. Uses original English sourceTitle (if recorded) +
+   * live conversation summary, and prefers an AI model (custom LLM > agy CLI >
+   * desktop built-in) even when the passive watcher is set to `free`.
+   */
+  async polishConversation(conversationId) {
+    const id = String(conversationId || '').trim();
+    if (!id) return { ok: false, error: '缺少会话 ID' };
+    if (this.inFlightIds.has(id)) {
+      return { ok: false, error: '该会话正在处理中，请稍候' };
+    }
+
+    this.inFlightIds.add(id);
+    try {
+      const conv = await callConversationService('GetConversation', { conversationId: id }, this.#lsOptions());
+      if (!conv || !conv.id) {
+        return { ok: false, error: '未找到对应会话' };
+      }
+
+      const prevRec = this.state.records[id];
+      const baseTitle = String(prevRec?.sourceTitle || conv.annotations?.title || '').trim();
+      const summary = String(conv.state?.summary || '').trim();
+      if (!baseTitle && !summary) {
+        return { ok: false, error: '该会话缺少可用于润色的标题与首句内容' };
+      }
+
+      // Build an AI-model config even if the passive watcher is set to 'free'
+      let polishConfig = { ...this.config };
+      if (polishConfig.provider === 'free') {
+        const hasAgy = Boolean(findAgyCliExe());
+        polishConfig = {
+          ...polishConfig,
+          provider: 'antigravity',
+          antigravityMode: hasAgy ? 'agy_cli' : 'desktop',
+        };
+      } else if (
+        polishConfig.provider === 'antigravity' &&
+        polishConfig.antigravityMode === 'agy_cli' &&
+        !findAgyCliExe()
+      ) {
+        polishConfig = { ...polishConfig, antigravityMode: 'desktop' };
+      }
+
+      const t0 = Date.now();
+      const res = await translateTitle(baseTitle || summary.slice(0, 60), {
+        summary,
+        config: polishConfig,
+        antigravityCtx: this.#antigravityContext(),
+      });
+
+      const newTitle = res.title;
+      if (!newTitle || !containsCjk(newTitle)) {
+        return { ok: false, error: '模型未生成有效中文标题' };
+      }
+
+      await callConversationService(
+        'UpdateConversation',
+        {
+          conversationId: id,
+          annotations: { title: newTitle },
+        },
+        this.#lsOptions()
+      );
+
+      this.lastSeenTitle.set(id, newTitle);
+      const record = {
+        id,
+        sourceTitle: prevRec?.sourceTitle || baseTitle,
+        translatedTitle: newTitle,
+        provider: res.provider,
+        source: 'polish',
+        status: 'translated',
+        updatedAt: Date.now(),
+      };
+      this.state.records[id] = record;
+      this.#saveState();
+      this.lastError = null;
+
+      console.log(`[zh-title] (polish/${res.provider}) ${id.slice(0, 8)}: "${record.sourceTitle}" -> "${newTitle}"`);
+      return {
+        ok: true,
+        record,
+        elapsedMs: Date.now() - t0,
+        fallbackReason: res.fallbackReason || null,
+      };
+    } catch (err) {
+      this.lastError = err.message;
+      return { ok: false, error: err.message };
+    } finally {
+      this.inFlightIds.delete(id);
+    }
+  }
+
   async revertConversation(conversationId) {
     const id = String(conversationId || '').trim();
     if (!id) return { ok: false, error: '缺少会话 ID' };
@@ -1491,6 +1938,8 @@ export class ZhTitleService {
     return {
       enabled: this.config.enabled,
       provider: this.config.provider,
+      antigravityMode: this.config.antigravityMode,
+      agyCliModel: this.config.agyCliModel,
       antigravityModel: this.config.antigravityModel,
       onlyWhenSummaryHasCjk: this.config.onlyWhenSummaryHasCjk,
       protectedTerms: this.config.protectedTerms,
@@ -1512,6 +1961,12 @@ export class ZhTitleService {
     }
     if (['antigravity', 'free', 'llm'].includes(patch.provider)) {
       this.config.provider = patch.provider;
+    }
+    if (patch.antigravityMode === 'agy_cli' || patch.antigravityMode === 'desktop') {
+      this.config.antigravityMode = patch.antigravityMode;
+    }
+    if (VALID_AGY_CLI_MODELS.has(patch.agyCliModel)) {
+      this.config.agyCliModel = patch.agyCliModel;
     }
     if (patch.antigravityModel === 'flash' || patch.antigravityModel === 'flash_lite') {
       this.config.antigravityModel = patch.antigravityModel;
@@ -1548,6 +2003,9 @@ export class ZhTitleService {
       this.#startWatching();
     } else if (!this.config.enabled && prevEnabled) {
       this.#stopWatching();
+      this.agyWorker.stop();
+    } else if (this.config.provider !== 'antigravity' || this.config.antigravityMode !== 'agy_cli') {
+      this.agyWorker.stop();
     }
 
     return this.getStatus();
@@ -1563,6 +2021,12 @@ export class ZhTitleService {
           provider: ['antigravity', 'free', 'llm'].includes(overrideProvider)
             ? overrideProvider
             : this.config.provider,
+          antigravityMode: overrideConfig.antigravityMode === 'desktop'
+            ? 'desktop'
+            : (overrideConfig.antigravityMode === 'agy_cli' ? 'agy_cli' : this.config.antigravityMode),
+          agyCliModel: VALID_AGY_CLI_MODELS.has(overrideConfig.agyCliModel)
+            ? overrideConfig.agyCliModel
+            : this.config.agyCliModel,
           antigravityModel: overrideConfig.antigravityModel === 'flash'
             ? 'flash'
             : (overrideConfig.antigravityModel === 'flash_lite' ? 'flash_lite' : this.config.antigravityModel),
@@ -1602,12 +2066,19 @@ export class ZhTitleService {
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
     const translatedTotal = records.filter((r) => r.status === 'translated').length;
+    const agyExe = findAgyCliExe();
 
     return {
       ok: true,
       available: this.hasLsCredentials(),
       watching: Boolean(this.watcher),
       batchRunning: this.batchRunning,
+      agyCli: {
+        installed: Boolean(agyExe),
+        path: agyExe || '',
+        workerRunning: this.agyWorker.isRunning(),
+        turnCount: this.agyWorker.turnCount,
+      },
       config: this.getPublicConfig(),
       stats: {
         translatedTotal,

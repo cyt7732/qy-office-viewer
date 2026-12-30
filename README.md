@@ -46,11 +46,11 @@
 
 ### 4. 自动中文会话标题（v1.4.0+ 新增）
 - **零侵入原生 Sidecar 实时监听**：复用同一 Sidecar 进程，基于 `fs.watch` 监听本地 `annotations/*.pbtxt`，自动识别顶层主会话的纯英文标题并直调本地 `ConversationService/UpdateConversation` 改为中文——零聊天尾巴、零主模型打扰、零额外常驻进程。
-- **三档引擎自由切换（默认免配 Key 直调 Antigravity 内置轻模型）**：
-  - **内置模型（默认推荐）**：直接调用本机已登录的 Antigravity `flash_lite` / `flash` 轻模型，结合用户首句语境润色地道中文标题；在隔离项目内隐身执行、跑完即删零残留，批量支持 12 条/次打包，异常自动降级免 Key 翻译；
-  - **免 Key 直译**：Google Translate GTX 优先（自动降级 MyMemory）+ 专有名词保护，0 额度消耗；
+- **三档引擎自由切换（默认免配 Key 直调 `agy` CLI 常驻无头轻模型）**：
+  - **内置模型（默认推荐）**：优先通过 `agy --input-format stream-json` 常驻热进程调用轻模型（`gemini-4-hydrogen-low` 等），免每次冷启动并复用提示词缓存，**0 弹窗、0 侧边栏污染**；也可在设置中切换为「桌面内置会话（免装 CLI）」，批量均支持 12 条/次打包，异常自动降级免 Key 翻译；
+  - **免 Key 直译**：Google Translate GTX 优先（自动降级 MyMemory）+ 专有名词保护，0 额度消耗、0 弹窗；
   - **自定义 API**：可选接 DeepSeek / Google Gemini / 本地 Ollama 等外部模型。
-- **历史批量整理与单条撤销**：支持在面板抽屉中一键扫描并批量转换历史英文会话标题，所有转换均保留原标题记录，支持随时单条还原且不再覆盖用户手动重命名。
+- **历史批量整理、单条一键模型润色与撤销**：支持扫描并批量转换历史英文会话标题；转换记录每条支持直接点「模型润色」一键重润色，或点「还原」恢复原英文标题且不再覆盖。
 
 ---
 
@@ -129,6 +129,7 @@ qy-office-viewer/
 
 | 版本 | 发布日期 | 核心亮点 |
 | :--- | :--- | :--- |
+| **[v1.4.2](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.2)** | 2026-12-31 | 接入 `agy` CLI 常驻 `stream-json` 无头引擎（免冷启动、复用提示词缓存、彻底 0 弹窗与 0 侧边栏残留），并在历史记录每条「还原」下方新增一键「模型润色」按钮 |
 | **[v1.4.1](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.1)** | 2026-12-31 | 自动中文会话标题默认直调 Antigravity 内置轻模型（`flash_lite`/`flash`），免配外部 API Key、结合首句语境润色、隐身执行跑完即删零残留，并支持 12 条/次打包批改 |
 | **[v1.4.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.0)** | 2026-12-31 | 集成事件驱动「自动中文会话标题」Sidecar 服务（免 Key 双源自动降级 + 专有词保护 + 可选轻模型语境润色 + 面板设置抽屉与历史批量转换/单条还原） |
 | **[v1.3.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.3.0)** | 2026-12-03 | 新增伪 `.docx` 魔数探测与 LibreOffice PDF 兜底转换、宿主 `iframe` 复用通信协议、Excel 有效区裁剪与 2000 行懒加载展开及 PDF 多页尺寸异步校准 |

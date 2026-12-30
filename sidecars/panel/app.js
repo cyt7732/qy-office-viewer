@@ -2264,6 +2264,20 @@ const LLM_PRESETS = {
   },
 };
 
+function syncZhAgModeUI(mode) {
+  const isDesktop = mode === 'desktop';
+  const cliWrap = $('zh-ag-cli-model-wrap');
+  const deskWrap = $('zh-ag-desktop-model-wrap');
+  const hintEl = $('zh-ag-mode-hint');
+  if (cliWrap) cliWrap.style.display = isDesktop ? 'none' : 'flex';
+  if (deskWrap) deskWrap.style.display = isDesktop ? 'flex' : 'none';
+  if (hintEl) {
+    hintEl.textContent = isDesktop
+      ? '直接复用桌面端隔离项目内置轻模型（免装 CLI，跑完自动删除临时会话）；完成时会触发系统任务提醒，异常自动降级免 Key 翻译。'
+      : '常驻 stream-json 无头子进程复用提示词缓存（免每次冷启动、25 轮自动轮换、闲置休眠），0 弹窗且不污染桌面侧边栏；未装 CLI 或异常时自动降级免 Key 翻译。';
+  }
+}
+
 function setZhProviderUI(provider) {
   zhTitleUiState.selectedProvider = ['antigravity', 'free', 'llm'].includes(provider) ? provider : 'antigravity';
   const seg = $('zh-provider-segment');
@@ -2318,9 +2332,36 @@ function renderZhStatus(status) {
 
   setZhProviderUI(status.config?.provider || 'antigravity');
 
+  const agMode = status.config?.antigravityMode === 'desktop' ? 'desktop' : 'agy_cli';
+  const agModeEl = $('zh-ag-mode');
+  if (agModeEl) agModeEl.value = agMode;
+  syncZhAgModeUI(agMode);
+
+  const agCliModelEl = $('zh-ag-cli-model');
+  if (agCliModelEl) {
+    agCliModelEl.value = status.config?.agyCliModel || 'gemini-4-hydrogen-low';
+  }
+
   const agModelEl = $('zh-ag-model');
   if (agModelEl) {
     agModelEl.value = status.config?.antigravityModel === 'flash' ? 'flash' : 'flash_lite';
+  }
+
+  const cliPill = $('zh-cli-status');
+  if (cliPill) {
+    const cli = status.agyCli || {};
+    cliPill.classList.remove('ready', 'missing');
+    if (cli.installed) {
+      cliPill.classList.add('ready');
+      cliPill.textContent = cli.workerRunning
+        ? `CLI 常驻热机 (${cli.turnCount} 轮)`
+        : 'agy CLI 已就绪';
+      cliPill.title = cli.path || '';
+    } else {
+      cliPill.classList.add('missing');
+      cliPill.textContent = '未检测到 agy CLI';
+      cliPill.title = '可通过官方脚本安装 Antigravity CLI，或切换至桌面内置会话 / 免 Key 直译';
+    }
   }
 
   const cjkOnlyToggle = $('zh-cjk-only-toggle');
@@ -2401,17 +2442,21 @@ function renderZhRecordsList(records) {
     main.appendChild(meta);
     card.appendChild(main);
 
-    const actionBtn = document.createElement('button');
-    actionBtn.type = 'button';
-    actionBtn.className = 'zh-mini-btn';
+    const actionsCol = document.createElement('div');
+    actionsCol.className = 'zh-item-actions';
+
+    const revertBtn = document.createElement('button');
+    revertBtn.type = 'button';
+    revertBtn.className = 'zh-mini-btn';
     if (rec.status === 'reverted') {
-      actionBtn.textContent = '已还原';
-      actionBtn.disabled = true;
+      revertBtn.textContent = '已还原';
+      revertBtn.disabled = true;
     } else {
-      actionBtn.textContent = '还原';
-      actionBtn.addEventListener('click', async () => {
-        actionBtn.disabled = true;
-        actionBtn.textContent = '还原中...';
+      revertBtn.textContent = '还原';
+      revertBtn.addEventListener('click', async () => {
+        revertBtn.disabled = true;
+        polishBtn.disabled = true;
+        revertBtn.textContent = '还原中...';
         try {
           await callApi('/api/zh-title/revert', {
             method: 'POST',
@@ -2421,12 +2466,42 @@ function renderZhRecordsList(records) {
           await refreshZhTitleStatus();
         } catch (err) {
           toast(`还原失败: ${err.message}`, 'error');
-          actionBtn.disabled = false;
-          actionBtn.textContent = '还原';
+          revertBtn.disabled = false;
+          polishBtn.disabled = false;
+          revertBtn.textContent = '还原';
         }
       });
     }
-    card.appendChild(actionBtn);
+
+    const polishBtn = document.createElement('button');
+    polishBtn.type = 'button';
+    polishBtn.className = 'zh-mini-btn zh-mini-btn-primary';
+    polishBtn.textContent = '模型润色';
+    polishBtn.title = '结合原英文标题与首句语境，直接调用轻模型重新润色';
+    polishBtn.addEventListener('click', async () => {
+      polishBtn.disabled = true;
+      revertBtn.disabled = true;
+      polishBtn.textContent = '润色中...';
+      try {
+        const res = await callApi('/api/zh-title/polish', {
+          method: 'POST',
+          body: { conversationId: rec.id },
+        });
+        const newT = res?.record?.translatedTitle || '';
+        const prov = res?.record?.provider || '';
+        toast(`已润色：${newT}${prov ? `（${prov}）` : ''}`, 'success');
+        await refreshZhTitleStatus();
+      } catch (err) {
+        toast(`模型润色失败: ${err.message}`, 'error');
+        polishBtn.disabled = false;
+        if (rec.status !== 'reverted') revertBtn.disabled = false;
+        polishBtn.textContent = '模型润色';
+      }
+    });
+
+    actionsCol.appendChild(revertBtn);
+    actionsCol.appendChild(polishBtn);
+    card.appendChild(actionsCol);
     listEl.appendChild(card);
   }
 }
@@ -2515,6 +2590,8 @@ function collectZhConfigFromForm() {
   return {
     enabled: Boolean($('zh-enabled-toggle')?.checked),
     provider: zhTitleUiState.selectedProvider,
+    antigravityMode: $('zh-ag-mode')?.value === 'desktop' ? 'desktop' : 'agy_cli',
+    agyCliModel: $('zh-ag-cli-model')?.value || 'gemini-4-hydrogen-low',
     antigravityModel: $('zh-ag-model')?.value === 'flash' ? 'flash' : 'flash_lite',
     onlyWhenSummaryHasCjk: Boolean($('zh-cjk-only-toggle')?.checked),
     protectedTerms,
@@ -2608,6 +2685,11 @@ function initZhTitleUI() {
   // Provider segmented buttons
   $('zh-provider-segment')?.querySelectorAll('.zh-seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => setZhProviderUI(btn.dataset.provider));
+  });
+
+  // Antigravity built-in execution mode switch (agy_cli vs desktop)
+  $('zh-ag-mode')?.addEventListener('change', (e) => {
+    syncZhAgModeUI(e.target.value);
   });
 
   // LLM preset chips

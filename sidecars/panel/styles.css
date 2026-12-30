@@ -1346,16 +1346,26 @@ section.docx > article {
   flex-wrap: wrap;
 }
 
+.zh-item-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .zh-mini-btn {
   flex-shrink: 0;
   height: 22px;
-  padding: 0 7px;
+  padding: 0 8px;
   border-radius: 5px;
   border: 1px solid var(--border-color);
   background: var(--card-bg);
   color: var(--text-color);
   font-size: 10.5px;
   cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
 .zh-mini-btn:hover:not(:disabled) {
@@ -1365,6 +1375,41 @@ section.docx > article {
 .zh-mini-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.zh-mini-btn-primary {
+  border-color: color-mix(in srgb, var(--primary-color) 55%, var(--border-color));
+  background: color-mix(in srgb, var(--primary-color) 16%, var(--card-bg));
+  color: color-mix(in srgb, var(--primary-color) 65%, var(--text-color));
+  font-weight: 500;
+}
+
+.zh-mini-btn-primary:hover:not(:disabled) {
+  background: var(--primary-color);
+  border-color: var(--primary-color);
+  color: #ffffff;
+}
+
+.zh-cli-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--muted-text);
+  white-space: nowrap;
+}
+
+.zh-cli-pill.ready {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+}
+
+.zh-cli-pill.missing {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
 }
 
 .zh-empty-hint {

@@ -4,6 +4,19 @@
 
 ---
 
+## [v1.4.2] - 2026-12-31
+
+### 新增与优化 (Added & Changed)
+- **新增 `agy` CLI 常驻流式无头引擎（零弹窗、免每次冷启动、复用提示词缓存）** (`sidecars/panel/zh-title.mjs`, `sidecars/panel/index.html`, `sidecars/panel/app.js`, `sidecars/panel/styles.css`)：
+  - 新增 `AgyStreamWorker` 常驻进程管理器，懒启动并复用 `agy --no-server --input-format stream-json --output-format stream-json` 子进程（自动探测 `PATH` 与官方默认安装路径，隔离空白工作目录，每 25 轮自动轮换、闲置 20 分钟自动休眠、Sidecar 退出同步回收）；
+  - 彻底脱离桌面端 App 通知总线与会话侧边栏，实现 **0 系统弹窗、0 提示音、0 侧边栏残留**，并支持 12 条/次打包润色与未装 CLI 时自动降级免 Key 翻译；
+  - 设置浮层「内置模型」新增运行方式切换（`agy CLI 常驻无头（0 弹窗）` / `桌面内置会话（免装 CLI）`）、本机 CLI 状态实时检测胶囊及轻模型选择（`gemini-4-hydrogen-low` / `gemini-helium-low` / `gemini-4-carbon-low`）。
+- **单条标题「模型润色」一键直达** (`sidecars/panel/main.mjs`, `sidecars/panel/zh-title.mjs`, `sidecars/panel/app.js`, `sidecars/panel/styles.css`)：
+  - 新增 `POST /api/zh-title/polish` 接口，直接基于保留的原英文标题与会话最新首句调用轻模型重新润色并覆盖写回，无需先还原再扫描重转；
+  - 「最近自动转换记录」每条卡片右侧「还原」按钮正下方新增「模型润色」高亮小按钮，点一下即可完成单条重润色。
+
+---
+
 ## [v1.4.1] - 2026-12-31
 
 ### 新增与优化 (Added & Changed)

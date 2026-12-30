@@ -145,7 +145,7 @@ app.api('/api/status', () => {
   const zhStatus = zhTitleService.getStatus();
   return {
     name: 'qy-office-viewer',
-    version: '1.4.1',
+    version: '1.4.2',
     node: process.version,
     platform: `${platform()} ${release()}`,
     uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
@@ -154,6 +154,8 @@ app.api('/api/status', () => {
       enabled: zhStatus.config.enabled,
       watching: zhStatus.watching,
       provider: zhStatus.config.provider,
+      antigravityMode: zhStatus.config.antigravityMode,
+      agyCliInstalled: zhStatus.agyCli?.installed ?? false,
       translatedTotal: zhStatus.stats.translatedTotal,
     },
   };
@@ -207,6 +209,18 @@ app.api('/api/zh-title/batch', async (data) => {
 app.api('/api/zh-title/revert', async (data) => {
   try {
     const res = await zhTitleService.revertConversation(data?.conversationId);
+    if (!res.ok) {
+      return jsonResponse(res, 400);
+    }
+    return res;
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message }, 500);
+  }
+}, 'POST');
+
+app.api('/api/zh-title/polish', async (data) => {
+  try {
+    const res = await zhTitleService.polishConversation(data?.conversationId);
     if (!res.ok) {
       return jsonResponse(res, 400);
     }

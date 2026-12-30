@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Office 预览</title>
-  <link rel="stylesheet" href="/styles.css?v=1.4.1">
+  <link rel="stylesheet" href="/styles.css?v=1.4.2">
   <!-- Antigravity Host Bridge -->
   <script src="/preload.js"></script>
 </head>
@@ -177,14 +177,35 @@
               <button type="button" class="zh-seg-btn" data-provider="llm">自定义 API</button>
             </div>
             <div id="zh-antigravity-section" class="zh-llm-box">
-              <label class="zh-input-label">
-                <span>Antigravity 内置轻模型（免配 Key，推荐）</span>
-                <select id="zh-ag-model" class="zh-input">
-                  <option value="flash_lite">flash_lite（极速省额，推荐）</option>
-                  <option value="flash">flash（更强语境理解）</option>
-                </select>
-              </label>
-              <div class="zh-hint-text">直接调用本机已登录的 Antigravity 轻模型，结合用户首句润色出地道中文标题；后台隐身执行、跑完即删零残留，批量支持 12 条/次打包处理，异常自动降级免 Key 翻译。</div>
+              <div class="zh-input-label-row">
+                <span class="zh-muted-inline">Antigravity 内置轻模型（免配外部 Key）</span>
+                <span id="zh-cli-status" class="zh-cli-pill">检测中...</span>
+              </div>
+              <div class="zh-grid-2">
+                <label class="zh-input-label">
+                  <span>运行方式</span>
+                  <select id="zh-ag-mode" class="zh-input">
+                    <option value="agy_cli">agy CLI 常驻无头（0 弹窗）</option>
+                    <option value="desktop">桌面内置会话（免装 CLI）</option>
+                  </select>
+                </label>
+                <label id="zh-ag-cli-model-wrap" class="zh-input-label">
+                  <span>CLI 轻模型</span>
+                  <select id="zh-ag-cli-model" class="zh-input">
+                    <option value="gemini-4-hydrogen-low">Hydrogen Low（极速推荐）</option>
+                    <option value="gemini-helium-low">Helium Low（轻量均衡）</option>
+                    <option value="gemini-4-carbon-low">Carbon Low（高质量）</option>
+                  </select>
+                </label>
+                <label id="zh-ag-desktop-model-wrap" class="zh-input-label" style="display: none;">
+                  <span>桌面轻模型</span>
+                  <select id="zh-ag-model" class="zh-input">
+                    <option value="flash_lite">flash_lite（极速省额）</option>
+                    <option value="flash">flash（均衡）</option>
+                  </select>
+                </label>
+              </div>
+              <div id="zh-ag-mode-hint" class="zh-hint-text">常驻 stream-json 无头子进程复用提示词缓存（免每次冷启动、25 轮自动轮换、闲置休眠），0 弹窗且不污染桌面侧边栏；未装 CLI 或异常时自动降级免 Key 翻译。</div>
             </div>
             <div id="zh-free-hint" class="zh-hint-box" style="display: none;">
               纯外部免 Key 直译（Google 翻译优先、自动降级 MyMemory），内置专有名词保护，毫秒级响应且不消耗任何 Antigravity 模型额度。
@@ -287,6 +308,6 @@
   <div id="toast" class="toast" style="display: none;"></div>
 
   <!-- Frontend Logic -->
-  <script src="/app.js?v=1.4.1"></script>
+  <script src="/app.js?v=1.4.2"></script>
 </body>
 </html>
