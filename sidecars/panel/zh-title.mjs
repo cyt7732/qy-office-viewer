@@ -1,0 +1,1233 @@
+// QY Office Viewer - Automatic Chinese Conversation Title Service
+// Event-driven Sidecar watcher using native fs.watch + local ConversationService RPC.
+// Zero external dependencies; works cross-platform on Windows, macOS, and Linux.
+
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import http from 'node:http';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+// ---------------------------------------------------------------------------
+// Constants & Defaults
+// ---------------------------------------------------------------------------
+export const DEFAULT_PROTECTED_TERMS = [
+  'Antigravity',
+  'Qy Office Viewer',
+  'qy-office-viewer',
+  'Sidecar',
+  'Magpie',
+  'Codex CLI',
+  'Codex',
+  'Gemini',
+  'Claude',
+  'ChatGPT',
+  'OpenAI',
+  'DeepSeek',
+  'Anthropic',
+  'GitHub',
+  'GitLab',
+  'PowerShell',
+  'LibreOffice',
+  'CrossDesk',
+  'Cloudflare',
+  'JX3BOX',
+  'Alt+Tab',
+  'VS Code',
+  'macOS',
+  'Linux',
+  'Docker',
+  'Tauri',
+  'Node.js',
+  'TypeScript',
+  'JavaScript',
+  'Python',
+  'Nginx',
+  'MySQL',
+  'Redis',
+  'SQLite',
+  'PostgreSQL',
+  'WPS',
+  'PDF.js',
+  'SheetJS',
+  'MCP',
+  'BIOS',
+  'UEFI',
+  'DLSS',
+  'CUDA',
+  'RTX',
+  'GPU',
+  'CPU',
+  'RAM',
+  'SSD',
+  'CLI',
+  'SDK',
+  'API',
+  'SSH',
+  'DNS',
+  'CDN',
+  'URL',
+  'UUID',
+  'JSON',
+  'HTML',
+  'CSS',
+  'SQL',
+  'GPT',
+  'RAG',
+  'LLM',
+];
+
+const UUID_PBTXT_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.pbtxt$/i;
+const CJK_RE = /[\u4e00-\u9fff]/;
+const MAX_STATE_RECORDS = 500;
+const DEBOUNCE_MS = 1200;
+const CATCHUP_WINDOW_MS = 15 * 60 * 1000;
+const WATCH_ACTIVITY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_CATCHUP_ITEMS = 5;
+
+export function createDefaultConfig() {
+  return {
+    enabled: true,
+    provider: 'free', // 'free' | 'llm'
+    onlyWhenSummaryHasCjk: false,
+    protectedTerms: [],
+    llm: {
+      protocol: 'openai', // 'openai' | 'gemini'
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKey: '',
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Pure Helpers (Exported for Unit Testing)
+// ---------------------------------------------------------------------------
+
+/**
+ * Decodes protobuf text-format string escapes, including UTF-8 octal byte
+ * sequences (e.g. \344\270\255 -> 中), \uXXXX, and standard C escapes.
+ */
+export function decodePbtxtString(escaped) {
+  if (typeof escaped !== 'string' || !escaped) return '';
+  const bytes = [];
+  const pushUtf8 = (str) => {
+    for (const b of Buffer.from(str, 'utf8')) {
+      bytes.push(b);
+    }
+  };
+
+  let i = 0;
+  while (i < escaped.length) {
+    const ch = escaped[i];
+    if (ch !== '\\' || i + 1 >= escaped.length) {
+      pushUtf8(ch);
+      i += 1;
+      continue;
+    }
+
+    const next = escaped[i + 1];
+    // Octal byte escape: \000 .. \377
+    if (next >= '0' && next <= '7') {
+      const octMatch = escaped.slice(i + 1, i + 4).match(/^[0-7]{1,3}/);
+      if (octMatch) {
+        bytes.push(parseInt(octMatch[0], 8) & 0xff);
+        i += 1 + octMatch[0].length;
+        continue;
+      }
+    }
+
+    // Hex byte escape: \xHH
+    if (next === 'x' && i + 3 < escaped.length && /^[0-9a-fA-F]{2}$/.test(escaped.slice(i + 2, i + 4))) {
+      bytes.push(parseInt(escaped.slice(i + 2, i + 4), 16));
+      i += 4;
+      continue;
+    }
+
+    // Unicode escape: \uXXXX
+    if (next === 'u' && i + 5 < escaped.length && /^[0-9a-fA-F]{4}$/.test(escaped.slice(i + 2, i + 6))) {
+      pushUtf8(String.fromCharCode(parseInt(escaped.slice(i + 2, i + 6), 16)));
+      i += 6;
+      continue;
+    }
+
+    switch (next) {
+      case 'n': pushUtf8('\n'); break;
+      case 'r': pushUtf8('\r'); break;
+      case 't': pushUtf8('\t'); break;
+      case '"': pushUtf8('"'); break;
+      case "'": pushUtf8("'"); break;
+      case '\\': pushUtf8('\\'); break;
+      default: pushUtf8(next); break;
+    }
+    i += 2;
+  }
+
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/**
+ * Extracts `title: "..."` from an Antigravity annotations .pbtxt file.
+ */
+export function parsePbtxtTitle(rawContent) {
+  if (typeof rawContent !== 'string' || !rawContent) return '';
+  const match = rawContent.match(/(?:^|\s)title\s*:\s*"((?:\\.|[^"\\])*)"/);
+  if (!match) return '';
+  return decodePbtxtString(match[1]).trim();
+}
+
+export function extractConversationIdFromFilename(filename) {
+  if (typeof filename !== 'string') return null;
+  const m = filename.trim().match(UUID_PBTXT_RE);
+  return m ? m[1] : null;
+}
+
+export function containsCjk(text) {
+  return typeof text === 'string' && CJK_RE.test(text);
+}
+
+/**
+ * Decides whether a conversation title is an English (non-CJK) title worth
+ * translating into Chinese.
+ */
+export function shouldTranslateTitle(title, { summary = '', onlyWhenSummaryHasCjk = false } = {}) {
+  const trimmed = String(title || '').trim();
+  if (!trimmed) return false;
+  if (containsCjk(trimmed)) return false;
+
+  // Skip pure URLs, file paths, UUIDs, version strings, or pure code identifiers
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return false;
+  if (/^(?:[A-Za-z]:\\|\/)[^\s]*$/.test(trimmed)) return false;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) return false;
+  if (/^v?\d+(?:\.\d+)+(?:[-+][A-Za-z0-9._-]+)?$/i.test(trimmed)) return false;
+
+  // Must look like natural English words (not a single short acronym like "API" or "TODO")
+  const words = trimmed.match(/[A-Za-z]{2,}/g) || [];
+  if (words.length === 0) return false;
+  if (words.length === 1) {
+    const w = words[0];
+    if (w.length < 5 || w === w.toUpperCase()) return false;
+  }
+
+  if (onlyWhenSummaryHasCjk && !containsCjk(summary)) {
+    return false;
+  }
+
+  return true;
+}
+
+export function isTopLevelConversation(conv) {
+  if (!conv || !conv.id) return false;
+  const meta = conv.metadata || {};
+  if (meta.parentConversationId && meta.parentConversationId !== '') return false;
+  if (meta.rootConversationId && meta.rootConversationId !== conv.id) return false;
+  return true;
+}
+
+export function normalizeProtectedTerms(customTerms = []) {
+  const rawList = Array.isArray(customTerms)
+    ? customTerms
+    : String(customTerms || '').split(/[,，\r\n]+/);
+
+  const seen = new Set();
+  const merged = [];
+  for (const item of [...DEFAULT_PROTECTED_TERMS, ...rawList]) {
+    const clean = String(item || '').trim();
+    if (!clean || clean.length < 2) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(clean);
+  }
+  merged.sort((a, b) => b.length - a.length);
+  return merged;
+}
+
+export function protectTerms(text, terms) {
+  const replacements = [];
+  let out = String(text || '');
+  for (const term of terms) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'gi');
+    out = out.replace(re, (matched) => {
+      const idx = replacements.length;
+      replacements.push(matched);
+      return `ZQTERM${idx}ZQ`;
+    });
+  }
+  return { text: out, replacements };
+}
+
+export function restoreTerms(text, replacements) {
+  let out = String(text || '');
+  replacements.forEach((orig, idx) => {
+    const re = new RegExp(`ZQTERM\\s*${idx}\\s*ZQ`, 'gi');
+    out = out.replace(re, orig);
+  });
+  return out;
+}
+
+export function cleanTranslatedTitle(raw) {
+  if (typeof raw !== 'string') return '';
+  let out = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) || '';
+
+  out = out
+    .replace(/^(?:标题|中文标题|Title)\s*[:：]\s*/i, '')
+    .replace(/^[\s"'`“”‘’《》【】\[\]\*]+/, '')
+    .replace(/[\s"'`“”‘’《》【】\[\]\*。．.]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (out.length > 48) {
+    out = out.slice(0, 48).trim();
+  }
+  return out;
+}
+
+export function maskApiKey(key) {
+  const s = String(key || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return `${s.slice(0, 2)}***`;
+  return `${s.slice(0, 4)}***${s.slice(-4)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Direct Loopback Client for Antigravity ConversationService
+// Uses node:http directly so system HTTP_PROXY never intercepts loopback calls.
+// ---------------------------------------------------------------------------
+export function parseLsAddress(rawAddress) {
+  const raw = String(rawAddress || '').trim();
+  if (!raw) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+    const u = new URL(withScheme);
+    return {
+      hostname: u.hostname || '127.0.0.1',
+      port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function callConversationService(method, payload = {}, {
+  lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS,
+  csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN,
+  timeoutMs = 8000,
+} = {}) {
+  return new Promise((resolveCall, rejectCall) => {
+    const addr = parseLsAddress(lsAddress);
+    if (!addr || !csrfToken) {
+      rejectCall(new Error('缺少 Antigravity 本地接口凭据（ANTIGRAVITY_LS_ADDRESS / CSRF）'));
+      return;
+    }
+
+    const bodyStr = JSON.stringify(payload);
+    const req = http.request(
+      {
+        hostname: addr.hostname,
+        port: addr.port,
+        path: `/product.v1.ConversationService/${method}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr, 'utf8'),
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrfToken,
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            rejectCall(new Error(`ConversationService.${method} HTTP ${res.statusCode}: ${text.slice(0, 200)}`));
+            return;
+          }
+          try {
+            resolveCall(text ? JSON.parse(text) : {});
+          } catch (err) {
+            rejectCall(new Error(`ConversationService.${method} JSON 解析失败: ${err.message}`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`ConversationService.${method} 请求超时（${timeoutMs}ms）`));
+    });
+    req.on('error', (err) => rejectCall(err));
+    req.end(bodyStr);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Translation Providers (Free Dual-Fallback + Optional LLM Contextual Polish)
+// ---------------------------------------------------------------------------
+async function translateWithGoogleGtx(text, timeoutMs = 6000) {
+  const url =
+    'https://translate.googleapis.com/translate_a/single' +
+    `?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(text)}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    throw new Error(`Google GTX HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  if (!Array.isArray(data) || !Array.isArray(data[0])) {
+    throw new Error('Google GTX 返回格式异常');
+  }
+  return data[0].map((seg) => (Array.isArray(seg) ? seg[0] : '')).join('');
+}
+
+async function translateWithMyMemory(text, timeoutMs = 6000) {
+  const url =
+    'https://api.mymemory.translated.net/get' +
+    `?q=${encodeURIComponent(text)}&langpair=en|zh-CN`;
+  const res = await fetch(url, {
+    method: 'GET',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    throw new Error(`MyMemory HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const translated = data?.responseData?.translatedText || '';
+  if (!translated || /MYMEMORY WARNING/i.test(translated)) {
+    throw new Error('MyMemory 不可用或触发额度限制');
+  }
+  return translated;
+}
+
+async function translateFree(title, protectedTermsList) {
+  const { text: maskedText, replacements } = protectTerms(title, protectedTermsList);
+  const errors = [];
+
+  for (const [providerName, fn] of [
+    ['free-google', translateWithGoogleGtx],
+    ['free-mymemory', translateWithMyMemory],
+  ]) {
+    try {
+      const raw = await fn(maskedText);
+      const restored = restoreTerms(raw, replacements);
+      const cleaned = cleanTranslatedTitle(restored);
+      if (cleaned && containsCjk(cleaned)) {
+        return { title: cleaned, provider: providerName };
+      }
+      errors.push(`${providerName}: 译文不含中文`);
+    } catch (err) {
+      errors.push(`${providerName}: ${err.message}`);
+    }
+  }
+
+  throw new Error(`免 Key 翻译均失败（${errors.join('；')}）`);
+}
+
+function isLocalUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function buildLlmPrompt(englishTitle, summary) {
+  const cleanSummary = String(summary || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const lines = [
+    '请把下面这个 AI 对话的英文标题改写为一个精炼、地道的简体中文会话标题（6~18个字）。',
+    '要求：',
+    '1. 保留软件名、产品名、技术缩写等专有名词原文（如 Antigravity、WPS、Codex、GitHub、BIOS 等）；',
+    '2. 若下方提供了用户首句，请结合首句语境使用最贴切的中文表达；',
+    '3. 只输出最终中文标题本身，不要带引号、书名号、前缀或任何解释。',
+    '',
+    `英文标题：${englishTitle}`,
+  ];
+  if (cleanSummary) {
+    lines.push(`用户首句：${cleanSummary}`);
+  }
+  return lines.join('\n');
+}
+
+async function translateWithLlm(englishTitle, summary, llmConfig, timeoutMs = 10000) {
+  const protocol = llmConfig?.protocol === 'gemini' ? 'gemini' : 'openai';
+  const apiKey = String(llmConfig?.apiKey || '').trim();
+  const baseUrl = String(llmConfig?.baseUrl || '').trim().replace(/\/+$/, '');
+  const model = String(llmConfig?.model || '').trim();
+
+  if (protocol === 'gemini') {
+    if (!apiKey) throw new Error('未填写 Gemini API Key');
+    const root = baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
+    const targetModel = model || 'gemini-2.5-flash-lite';
+    const url = `${root}/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: buildLlmPrompt(englishTitle, summary) }] }],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 64,
+        },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 140)}`);
+    }
+    const data = await res.json();
+    const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+    const cleaned = cleanTranslatedTitle(raw);
+    if (!cleaned || !containsCjk(cleaned)) {
+      throw new Error('Gemini 返回标题不含中文');
+    }
+    return { title: cleaned, provider: `llm-gemini:${targetModel}` };
+  }
+
+  // OpenAI-compatible protocol (DeepSeek / SiliconFlow / OpenRouter / Ollama / etc.)
+  const root = baseUrl || 'https://api.deepseek.com/v1';
+  const targetModel = model || 'deepseek-chat';
+  if (!apiKey && !isLocalUrl(root)) {
+    throw new Error('未填写模型 API Key');
+  }
+  const url = root.endsWith('/chat/completions') ? root : `${root}/chat/completions`;
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: targetModel,
+      temperature: 0.2,
+      max_tokens: 64,
+      messages: [
+        { role: 'system', content: '你是专业中文技术编辑，只输出精炼简体中文会话标题，不输出多余内容。' },
+        { role: 'user', content: buildLlmPrompt(englishTitle, summary) },
+      ],
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`LLM HTTP ${res.status}: ${errText.slice(0, 140)}`);
+  }
+  const data = await res.json();
+  const raw = data?.choices?.[0]?.message?.content || '';
+  const cleaned = cleanTranslatedTitle(raw);
+  if (!cleaned || !containsCjk(cleaned)) {
+    throw new Error('模型返回标题不含中文');
+  }
+  return { title: cleaned, provider: `llm-openai:${targetModel}` };
+}
+
+export async function translateTitle(englishTitle, { summary = '', config = createDefaultConfig() } = {}) {
+  const protectedTerms = normalizeProtectedTerms(config?.protectedTerms);
+
+  if (config?.provider === 'llm') {
+    try {
+      return await translateWithLlm(englishTitle, summary, config.llm);
+    } catch (llmErr) {
+      console.warn(`[zh-title] LLM 翻译失败，自动降级至免 Key 翻译: ${llmErr.message}`);
+      const fallback = await translateFree(englishTitle, protectedTerms);
+      return {
+        ...fallback,
+        provider: `${fallback.provider} (降级)`,
+        fallbackReason: llmErr.message,
+      };
+    }
+  }
+
+  return translateFree(englishTitle, protectedTerms);
+}
+
+// ---------------------------------------------------------------------------
+// Service Class (Watcher + State Persistence + Batch API)
+// ---------------------------------------------------------------------------
+export class ZhTitleService {
+  constructor(options = {}) {
+    const appDataDir =
+      options.appDataDir ||
+      process.env.ANTIGRAVITY_APP_DATA_DIR ||
+      join(homedir(), '.gemini', 'antigravity');
+
+    const dataDir =
+      options.dataDir ||
+      process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR ||
+      join(appDataDir, 'sidecar_data', 'qy-office-viewer', 'panel', 'data');
+
+    this.appDataDir = appDataDir;
+    this.annotationsDir = join(appDataDir, 'annotations');
+    this.dataDir = dataDir;
+    this.configPath = join(dataDir, 'zh-title-config.json');
+    this.statePath = join(dataDir, 'zh-title-state.json');
+
+    this.lsAddress = options.lsAddress ?? process.env.ANTIGRAVITY_LS_ADDRESS;
+    this.csrfToken = options.csrfToken ?? process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+    this.config = this.#loadConfig();
+    this.state = this.#loadState();
+
+    this.watcher = null;
+    this.retryWatchTimer = null;
+    this.catchupTimer = null;
+    this.debounceTimers = new Map(); // id -> timeout
+    this.lastSeenTitle = new Map(); // id -> raw title from .pbtxt
+    this.inFlightIds = new Set();
+    this.batchRunning = false;
+    this.lastError = null;
+    this.startedAt = Date.now();
+  }
+
+  #ensureDataDir() {
+    if (!existsSync(this.dataDir)) {
+      mkdirSync(this.dataDir, { recursive: true });
+    }
+  }
+
+  #atomicWriteJson(targetPath, obj) {
+    this.#ensureDataDir();
+    const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmpPath, JSON.stringify(obj, null, 2), 'utf8');
+    try {
+      renameSync(tmpPath, targetPath);
+    } catch {
+      writeFileSync(targetPath, JSON.stringify(obj, null, 2), 'utf8');
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // ignore temp cleanup error
+      }
+    }
+  }
+
+  #loadConfig() {
+    const defaults = createDefaultConfig();
+    try {
+      if (!existsSync(this.configPath)) return defaults;
+      const raw = JSON.parse(readFileSync(this.configPath, 'utf8'));
+      return {
+        enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
+        provider: raw.provider === 'llm' ? 'llm' : 'free',
+        onlyWhenSummaryHasCjk: Boolean(raw.onlyWhenSummaryHasCjk),
+        protectedTerms: Array.isArray(raw.protectedTerms)
+          ? raw.protectedTerms.map((s) => String(s || '').trim()).filter(Boolean)
+          : [],
+        llm: {
+          protocol: raw.llm?.protocol === 'gemini' ? 'gemini' : 'openai',
+          baseUrl: typeof raw.llm?.baseUrl === 'string' ? raw.llm.baseUrl.trim() : defaults.llm.baseUrl,
+          model: typeof raw.llm?.model === 'string' ? raw.llm.model.trim() : defaults.llm.model,
+          apiKey: typeof raw.llm?.apiKey === 'string' ? raw.llm.apiKey.trim() : '',
+        },
+      };
+    } catch (err) {
+      console.warn('[zh-title] 读取配置失败，使用默认值:', err.message);
+      return defaults;
+    }
+  }
+
+  #saveConfig() {
+    this.#atomicWriteJson(this.configPath, this.config);
+  }
+
+  #loadState() {
+    try {
+      if (!existsSync(this.statePath)) return { records: {} };
+      const raw = JSON.parse(readFileSync(this.statePath, 'utf8'));
+      const records = raw && typeof raw.records === 'object' && raw.records !== null ? raw.records : {};
+      return { records };
+    } catch (err) {
+      console.warn('[zh-title] 读取状态失败，重置状态:', err.message);
+      return { records: {} };
+    }
+  }
+
+  #saveState() {
+    const entries = Object.entries(this.state.records);
+    if (entries.length > MAX_STATE_RECORDS) {
+      entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+      this.state.records = Object.fromEntries(entries.slice(0, MAX_STATE_RECORDS));
+    }
+    this.#atomicWriteJson(this.statePath, this.state);
+  }
+
+  #lsOptions() {
+    return {
+      lsAddress: this.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS,
+      csrfToken: this.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN,
+    };
+  }
+
+  hasLsCredentials() {
+    const opts = this.#lsOptions();
+    return Boolean(opts.lsAddress && opts.csrfToken);
+  }
+
+  start() {
+    if (!this.hasLsCredentials()) {
+      console.warn('[zh-title] 缺少 Antigravity 本地接口凭据，自动中文标题服务未启动。');
+      return;
+    }
+
+    if (this.config.enabled) {
+      this.#startWatching();
+      this.catchupTimer = setTimeout(() => {
+        this.catchupTimer = null;
+        this.runStartupCatchup().catch((err) => {
+          console.warn('[zh-title] 冷启动补扫异常:', err.message);
+        });
+      }, 2500);
+      if (typeof this.catchupTimer.unref === 'function') {
+        this.catchupTimer.unref();
+      }
+    }
+    console.log(`[zh-title] Service ready (enabled=${this.config.enabled}, provider=${this.config.provider})`);
+  }
+
+  stop() {
+    this.#stopWatching();
+    if (this.catchupTimer) {
+      clearTimeout(this.catchupTimer);
+      this.catchupTimer = null;
+    }
+  }
+
+  #startWatching() {
+    if (this.watcher) return;
+    if (this.retryWatchTimer) {
+      clearTimeout(this.retryWatchTimer);
+      this.retryWatchTimer = null;
+    }
+
+    if (!existsSync(this.annotationsDir)) {
+      this.retryWatchTimer = setTimeout(() => {
+        this.retryWatchTimer = null;
+        if (this.config.enabled) this.#startWatching();
+      }, 10000);
+      if (typeof this.retryWatchTimer.unref === 'function') {
+        this.retryWatchTimer.unref();
+      }
+      return;
+    }
+
+    try {
+      this.#preloadExistingAnnotations();
+      const watcher = watch(this.annotationsDir, (_eventType, filename) => {
+        if (!this.config.enabled || !filename) return;
+        const convId = extractConversationIdFromFilename(String(filename));
+        if (!convId) return;
+        this.#scheduleCheck(convId);
+      });
+      watcher.on('error', (err) => {
+        console.warn('[zh-title] annotations watcher error:', err.message);
+        this.lastError = err.message;
+        this.#stopWatching();
+        if (this.config.enabled) {
+          this.retryWatchTimer = setTimeout(() => {
+            this.retryWatchTimer = null;
+            if (this.config.enabled) this.#startWatching();
+          }, 5000);
+        }
+      });
+      this.watcher = watcher;
+      console.log(`[zh-title] Watching ${this.annotationsDir}`);
+    } catch (err) {
+      console.warn('[zh-title] 无法监听 annotations 目录:', err.message);
+      this.lastError = err.message;
+    }
+  }
+
+  #preloadExistingAnnotations() {
+    try {
+      const entries = readdirSync(this.annotationsDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isFile()) continue;
+        const convId = extractConversationIdFromFilename(ent.name);
+        if (!convId || this.lastSeenTitle.has(convId)) continue;
+        try {
+          const raw = readFileSync(join(this.annotationsDir, ent.name), 'utf8');
+          const title = parsePbtxtTitle(raw);
+          if (title) {
+            this.lastSeenTitle.set(convId, title);
+          }
+        } catch {
+          // ignore unreadable annotation file
+        }
+      }
+    } catch {
+      // ignore directory scan failure
+    }
+  }
+
+  #stopWatching() {
+    if (this.retryWatchTimer) {
+      clearTimeout(this.retryWatchTimer);
+      this.retryWatchTimer = null;
+    }
+    for (const timer of this.debounceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.debounceTimers.clear();
+    if (this.watcher) {
+      try {
+        this.watcher.close();
+      } catch {
+        // ignore
+      }
+      this.watcher = null;
+    }
+  }
+
+  #scheduleCheck(conversationId) {
+    const prev = this.debounceTimers.get(conversationId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.debounceTimers.delete(conversationId);
+      this.#handleAnnotationEvent(conversationId).catch((err) => {
+        console.warn(`[zh-title] 处理会话 ${conversationId.slice(0, 8)} 异常:`, err.message);
+      });
+    }, DEBOUNCE_MS);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    this.debounceTimers.set(conversationId, timer);
+  }
+
+  async #handleAnnotationEvent(conversationId) {
+    if (!this.config.enabled) return;
+    if (this.inFlightIds.has(conversationId)) return;
+
+    // Fast local pre-filter on the tiny .pbtxt file (0 RPC calls when already CJK or unchanged)
+    const pbtxtPath = join(this.annotationsDir, `${conversationId}.pbtxt`);
+    let pbtxtRaw = '';
+    try {
+      pbtxtRaw = await readFile(pbtxtPath, 'utf8');
+    } catch {
+      return;
+    }
+
+    const pbtxtTitle = parsePbtxtTitle(pbtxtRaw);
+    if (!pbtxtTitle) return;
+
+    // Skip if title hasn't changed since last inspection (e.g. only last_user_view_time updated)
+    if (this.lastSeenTitle.get(conversationId) === pbtxtTitle) return;
+    this.lastSeenTitle.set(conversationId, pbtxtTitle);
+
+    // Already Chinese or doesn't need translation
+    if (!shouldTranslateTitle(pbtxtTitle, { onlyWhenSummaryHasCjk: false })) {
+      return;
+    }
+
+    // Already handled or user explicitly reverted before -> respect user edits, never fight them
+    if (this.state.records[conversationId]) {
+      return;
+    }
+
+    await this.processConversationById(conversationId, { force: false, source: 'watch' });
+  }
+
+  async processConversationById(conversationId, { force = false, source = 'manual' } = {}) {
+    if (!conversationId || this.inFlightIds.has(conversationId)) {
+      return { ok: false, skipped: true, reason: 'in-flight' };
+    }
+
+    this.inFlightIds.add(conversationId);
+    try {
+      const conv = await callConversationService('GetConversation', { conversationId }, this.#lsOptions());
+      return await this.#processConversationObject(conv, { force, source });
+    } catch (err) {
+      this.lastError = err.message;
+      return { ok: false, error: err.message };
+    } finally {
+      this.inFlightIds.delete(conversationId);
+    }
+  }
+
+  async #processConversationObject(conv, { force = false, source = 'watch' } = {}) {
+    if (!conv || !conv.id) {
+      return { ok: false, skipped: true, reason: 'invalid-conversation' };
+    }
+    if (!isTopLevelConversation(conv)) {
+      return { ok: false, skipped: true, reason: 'subagent' };
+    }
+    if (!force && conv.annotations?.archived) {
+      return { ok: false, skipped: true, reason: 'archived' };
+    }
+
+    // In real-time watch mode, ignore stale historical conversations that only had
+    // their .pbtxt hydrated/touched by viewing or listing (leave history to batch scan).
+    if (!force && source === 'watch') {
+      const createMs = Date.parse(conv.metadata?.createTime || '') || 0;
+      const updateMs = Date.parse(conv.state?.updateTime || '') || 0;
+      const latestActivityMs = Math.max(createMs, updateMs);
+      if (latestActivityMs > 0 && (Date.now() - latestActivityMs) > WATCH_ACTIVITY_WINDOW_MS) {
+        return { ok: false, skipped: true, reason: 'stale-history' };
+      }
+    }
+
+    const currentTitle = String(conv.annotations?.title || '').trim();
+    const summary = String(conv.state?.summary || '').trim();
+
+    if (!shouldTranslateTitle(currentTitle, {
+      summary,
+      onlyWhenSummaryHasCjk: !force && this.config.onlyWhenSummaryHasCjk,
+    })) {
+      return { ok: false, skipped: true, reason: 'not-english-or-filtered' };
+    }
+
+    if (!force && this.state.records[conv.id]) {
+      return { ok: false, skipped: true, reason: 'already-handled' };
+    }
+
+    const result = await translateTitle(currentTitle, {
+      summary,
+      config: this.config,
+    });
+
+    const newTitle = result.title;
+    if (!newTitle || newTitle === currentTitle || !containsCjk(newTitle)) {
+      return { ok: false, skipped: true, reason: 'empty-translation' };
+    }
+
+    await callConversationService(
+      'UpdateConversation',
+      {
+        conversationId: conv.id,
+        annotations: { title: newTitle },
+      },
+      this.#lsOptions()
+    );
+
+    this.lastSeenTitle.set(conv.id, newTitle);
+    const record = {
+      id: conv.id,
+      sourceTitle: currentTitle,
+      translatedTitle: newTitle,
+      provider: result.provider,
+      source,
+      status: 'translated',
+      updatedAt: Date.now(),
+    };
+    this.state.records[conv.id] = record;
+    this.#saveState();
+    this.lastError = null;
+
+    console.log(`[zh-title] (${source}/${result.provider}) ${conv.id.slice(0, 8)}: "${currentTitle}" -> "${newTitle}"`);
+    return { ok: true, record };
+  }
+
+  /**
+   * On startup, check recently active conversations (last 15 minutes) so any
+   * conversation created during Sidecar cold-start isn't missed.
+   */
+  async runStartupCatchup() {
+    if (!this.config.enabled || !this.hasLsCredentials()) return;
+    const resp = await callConversationService(
+      'ListConversations',
+      { pageSize: 20, includeArchived: false },
+      this.#lsOptions()
+    );
+    const conversations = Array.isArray(resp?.conversations) ? resp.conversations : [];
+    const cutoff = Date.now() - CATCHUP_WINDOW_MS;
+    let translatedCount = 0;
+
+    for (const conv of conversations) {
+      if (translatedCount >= MAX_CATCHUP_ITEMS) break;
+      if (!isTopLevelConversation(conv)) continue;
+      if (this.state.records[conv.id]) continue;
+
+      const createMs = Date.parse(conv.metadata?.createTime || '') || 0;
+      const updateMs = Date.parse(conv.state?.updateTime || '') || 0;
+      if (Math.max(createMs, updateMs) < cutoff) continue;
+
+      const title = String(conv.annotations?.title || '').trim();
+      const summary = String(conv.state?.summary || '').trim();
+      if (!shouldTranslateTitle(title, {
+        summary,
+        onlyWhenSummaryHasCjk: this.config.onlyWhenSummaryHasCjk,
+      })) {
+        continue;
+      }
+
+      if (this.inFlightIds.has(conv.id)) continue;
+      this.inFlightIds.add(conv.id);
+      try {
+        const res = await this.#processConversationObject(conv, { force: false, source: 'catchup' });
+        if (res.ok) translatedCount += 1;
+      } finally {
+        this.inFlightIds.delete(conv.id);
+      }
+    }
+  }
+
+  async listAllTopLevelConversations({ includeArchived = false, maxItems = 200 } = {}) {
+    const items = [];
+    let pageToken = '';
+
+    while (items.length < maxItems) {
+      const pageSize = Math.min(100, maxItems - items.length);
+      const body = { pageSize, includeArchived };
+      if (pageToken) body.pageToken = pageToken;
+      const resp = await callConversationService('ListConversations', body, this.#lsOptions());
+      const page = Array.isArray(resp?.conversations) ? resp.conversations : [];
+      for (const conv of page) {
+        if (isTopLevelConversation(conv)) {
+          items.push(conv);
+        }
+      }
+      pageToken = resp?.nextPageToken || '';
+      if (!pageToken || page.length === 0) break;
+    }
+
+    return items;
+  }
+
+  async scanEnglishConversations({ includeArchived = false, maxItems = 200 } = {}) {
+    const all = await this.listAllTopLevelConversations({ includeArchived, maxItems });
+    const candidates = [];
+
+    for (const conv of all) {
+      const title = String(conv.annotations?.title || '').trim();
+      const summary = String(conv.state?.summary || '').trim();
+      if (!shouldTranslateTitle(title, { summary, onlyWhenSummaryHasCjk: false })) {
+        continue;
+      }
+      candidates.push({
+        id: conv.id,
+        title,
+        summary: summary.replace(/\s+/g, ' ').slice(0, 100),
+        updateTime: conv.state?.updateTime || conv.metadata?.createTime || '',
+        archived: Boolean(conv.annotations?.archived),
+        previouslyReverted: this.state.records[conv.id]?.status === 'reverted',
+      });
+    }
+
+    return {
+      ok: true,
+      totalScanned: all.length,
+      candidates,
+    };
+  }
+
+  async translateBatch({ ids = null, includeArchived = false, limit = 50 } = {}) {
+    if (this.batchRunning) {
+      return { ok: false, error: '已有批量翻译任务正在执行，请稍候' };
+    }
+
+    this.batchRunning = true;
+    const results = [];
+    const errors = [];
+
+    try {
+      let targets = [];
+      if (Array.isArray(ids) && ids.length > 0) {
+        const cleanIds = ids.map((s) => String(s || '').trim()).filter(Boolean).slice(0, limit);
+        for (const id of cleanIds) {
+          try {
+            const conv = await callConversationService('GetConversation', { conversationId: id }, this.#lsOptions());
+            if (conv && conv.id) targets.push(conv);
+          } catch (err) {
+            errors.push({ id, error: err.message });
+          }
+        }
+      } else {
+        const all = await this.listAllTopLevelConversations({ includeArchived, maxItems: 200 });
+        targets = all
+          .filter((conv) => shouldTranslateTitle(conv.annotations?.title, { onlyWhenSummaryHasCjk: false }))
+          .slice(0, limit);
+      }
+
+      for (const conv of targets) {
+        if (this.inFlightIds.has(conv.id)) continue;
+        this.inFlightIds.add(conv.id);
+        try {
+          const res = await this.#processConversationObject(conv, { force: true, source: 'batch' });
+          if (res.ok && res.record) {
+            results.push(res.record);
+          } else if (res.error) {
+            errors.push({ id: conv.id, title: conv.annotations?.title || '', error: res.error });
+          }
+        } catch (err) {
+          errors.push({ id: conv.id, title: conv.annotations?.title || '', error: err.message });
+        } finally {
+          this.inFlightIds.delete(conv.id);
+        }
+      }
+
+      return {
+        ok: true,
+        translatedCount: results.length,
+        errorCount: errors.length,
+        results,
+        errors,
+      };
+    } finally {
+      this.batchRunning = false;
+    }
+  }
+
+  async revertConversation(conversationId) {
+    const id = String(conversationId || '').trim();
+    if (!id) return { ok: false, error: '缺少会话 ID' };
+
+    const rec = this.state.records[id];
+    if (!rec || !rec.sourceTitle) {
+      return { ok: false, error: '未找到该会话的原英文标题记录' };
+    }
+
+    await callConversationService(
+      'UpdateConversation',
+      {
+        conversationId: id,
+        annotations: { title: rec.sourceTitle },
+      },
+      this.#lsOptions()
+    );
+
+    this.lastSeenTitle.set(id, rec.sourceTitle);
+    this.state.records[id] = {
+      ...rec,
+      status: 'reverted',
+      updatedAt: Date.now(),
+    };
+    this.#saveState();
+
+    console.log(`[zh-title] Reverted ${id.slice(0, 8)} -> "${rec.sourceTitle}"`);
+    return { ok: true, record: this.state.records[id] };
+  }
+
+  getPublicConfig() {
+    return {
+      enabled: this.config.enabled,
+      provider: this.config.provider,
+      onlyWhenSummaryHasCjk: this.config.onlyWhenSummaryHasCjk,
+      protectedTerms: this.config.protectedTerms,
+      llm: {
+        protocol: this.config.llm.protocol,
+        baseUrl: this.config.llm.baseUrl,
+        model: this.config.llm.model,
+        hasApiKey: Boolean(this.config.llm.apiKey),
+        apiKeyMasked: maskApiKey(this.config.llm.apiKey),
+      },
+    };
+  }
+
+  updateConfig(patch = {}) {
+    const prevEnabled = this.config.enabled;
+
+    if (typeof patch.enabled === 'boolean') {
+      this.config.enabled = patch.enabled;
+    }
+    if (patch.provider === 'free' || patch.provider === 'llm') {
+      this.config.provider = patch.provider;
+    }
+    if (typeof patch.onlyWhenSummaryHasCjk === 'boolean') {
+      this.config.onlyWhenSummaryHasCjk = patch.onlyWhenSummaryHasCjk;
+    }
+    if (patch.protectedTerms !== undefined) {
+      const list = Array.isArray(patch.protectedTerms)
+        ? patch.protectedTerms
+        : String(patch.protectedTerms || '').split(/[,，\r\n]+/);
+      this.config.protectedTerms = list.map((s) => String(s || '').trim()).filter(Boolean);
+    }
+    if (patch.llm && typeof patch.llm === 'object') {
+      if (patch.llm.protocol === 'openai' || patch.llm.protocol === 'gemini') {
+        this.config.llm.protocol = patch.llm.protocol;
+      }
+      if (typeof patch.llm.baseUrl === 'string') {
+        this.config.llm.baseUrl = patch.llm.baseUrl.trim();
+      }
+      if (typeof patch.llm.model === 'string') {
+        this.config.llm.model = patch.llm.model.trim();
+      }
+      if (patch.llm.clearApiKey === true) {
+        this.config.llm.apiKey = '';
+      } else if (typeof patch.llm.apiKey === 'string' && patch.llm.apiKey.trim() !== '') {
+        this.config.llm.apiKey = patch.llm.apiKey.trim();
+      }
+    }
+
+    this.#saveConfig();
+
+    if (this.config.enabled && !prevEnabled) {
+      this.#startWatching();
+    } else if (!this.config.enabled && prevEnabled) {
+      this.#stopWatching();
+    }
+
+    return this.getStatus();
+  }
+
+  async testTranslation({ text, summary = '', overrideConfig = null } = {}) {
+    const sample = String(text || 'Antigravity Recent Release Notes').trim();
+    const mergedConfig = overrideConfig
+      ? {
+          ...this.config,
+          provider: overrideConfig.provider === 'llm' ? 'llm' : (overrideConfig.provider === 'free' ? 'free' : this.config.provider),
+          protectedTerms: overrideConfig.protectedTerms !== undefined
+            ? (Array.isArray(overrideConfig.protectedTerms)
+                ? overrideConfig.protectedTerms
+                : String(overrideConfig.protectedTerms || '').split(/[,，\r\n]+/).map((s) => s.trim()).filter(Boolean))
+            : this.config.protectedTerms,
+          llm: {
+            ...this.config.llm,
+            ...(overrideConfig.llm || {}),
+            apiKey: (overrideConfig.llm && typeof overrideConfig.llm.apiKey === 'string' && overrideConfig.llm.apiKey.trim() !== '')
+              ? overrideConfig.llm.apiKey.trim()
+              : (overrideConfig.llm?.clearApiKey ? '' : this.config.llm.apiKey),
+          },
+        }
+      : this.config;
+
+    const t0 = Date.now();
+    const res = await translateTitle(sample, { summary, config: mergedConfig });
+    return {
+      ok: true,
+      input: sample,
+      output: res.title,
+      provider: res.provider,
+      fallbackReason: res.fallbackReason || null,
+      elapsedMs: Date.now() - t0,
+    };
+  }
+
+  getStatus() {
+    const records = Object.values(this.state.records)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    const translatedTotal = records.filter((r) => r.status === 'translated').length;
+
+    return {
+      ok: true,
+      available: this.hasLsCredentials(),
+      watching: Boolean(this.watcher),
+      batchRunning: this.batchRunning,
+      config: this.getPublicConfig(),
+      stats: {
+        translatedTotal,
+        recordedTotal: records.length,
+      },
+      recentRecords: records.slice(0, 30),
+      lastError: this.lastError,
+    };
+  }
+}

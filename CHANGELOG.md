@@ -4,6 +4,19 @@
 
 ---
 
+## [v1.4.0] - 2026-12-31
+
+### 新增 (Added)
+- **自动中文会话标题服务（零主模型消耗、事件驱动原生 Sidecar 集成）** (`sidecars/panel/zh-title.mjs`, `sidecars/panel/main.mjs`)：
+  - 基于 `fs.watch` 监听 Antigravity 本地 `annotations/*.pbtxt` 标注文件变更（带 1.2s 防抖、本地 `.pbtxt` 预检去重、顶层主会话过滤与启动 15 分钟窗口补扫），自动发现纯英文会话标题并直连本地 `ConversationService/UpdateConversation`（`node:http` 回环直连，规避系统代理干扰）写回精炼中文标题，全程零聊天尾巴、零主模型额度消耗、无项目沙箱弹窗；
+  - 内置双源免 Key 翻译引擎（Google Translate GTX 优先，自动降级 MyMemory）与专有名词占位保护（保留 `Antigravity`、`Codex`、`Sidecar`、`MCP`、`BIOS`、`WPS` 等品牌与技术词原文，支持自定义扩展），开箱即用；
+  - 可选轻模型语境润色（支持 OpenAI 兼容协议与 Google Gemini 协议，结合用户首句 `state.summary` 起标题，超时或失败自动无缝降级至免 Key 翻译），配置与历史状态持久化至 Sidecar 独立数据目录，不写入插件源码目录；
+  - 新增 `/api/zh-title/status`、`/api/zh-title/config`、`/api/zh-title/test`、`/api/zh-title/scan`、`/api/zh-title/batch` 与 `/api/zh-title/revert` 六组管理接口，支持一键撤销还原原英文标题并自动记忆跳过，绝不覆盖用户手动重命名。
+- **侧边栏顶栏极简设置入口与管理抽屉** (`sidecars/panel/index.html`, `sidecars/panel/styles.css`, `sidecars/panel/app.js`)：
+  - 顶栏右侧新增带运行状态指示点的「自动中文会话标题」图标按钮，点击打开主题自适应管理浮层，支持一键开关、免 Key / 轻模型引擎切换与预设填充、实时测试翻译、历史英文会话扫描与勾选批量转中文，以及最近转换记录查看与单条还原。
+
+---
+
 ## [v1.3.0] - 2026-12-03
 
 ### 新增与修复 (Added & Fixed)

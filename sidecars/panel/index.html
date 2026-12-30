@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Office 预览</title>
-  <link rel="stylesheet" href="/styles.css?v=1.3.0">
+  <link rel="stylesheet" href="/styles.css?v=1.4.0">
   <!-- Antigravity Host Bridge -->
   <script src="/preload.js"></script>
 </head>
@@ -59,6 +59,19 @@
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
         </svg>
+      </button>
+
+      <!-- 自动中文会话标题设置入口 -->
+      <button id="btn-zh-title" class="icon-btn zh-title-trigger" title="自动中文会话标题设置" aria-label="自动中文会话标题设置">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 8l6 6"></path>
+          <path d="M4 14l6-6 2-3"></path>
+          <path d="M2 5h12"></path>
+          <path d="M7 2h1"></path>
+          <path d="M22 22l-5-10-5 10"></path>
+          <path d="M14 18h6"></path>
+        </svg>
+        <span id="zh-title-dot" class="zh-status-dot" aria-hidden="true"></span>
       </button>
     </div>
   </header>
@@ -123,10 +136,146 @@
     <pre id="text-view" style="display: none;"></pre>
   </main>
 
+  <!-- Automatic Chinese Title Manager Modal -->
+  <div id="zh-title-modal" class="zh-modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="zh-modal-title">
+    <div class="zh-modal-card">
+      <div class="zh-modal-header">
+        <div class="zh-modal-title-wrap">
+          <span id="zh-modal-title" class="zh-modal-title">自动中文会话标题</span>
+          <span id="zh-modal-badge" class="zh-badge">加载中</span>
+        </div>
+        <button id="btn-zh-close" class="zh-close-btn" title="关闭 (Esc)" aria-label="关闭">×</button>
+      </div>
+
+      <div class="zh-tabs" role="tablist">
+        <button class="zh-tab active" data-tab="settings" role="tab" aria-selected="true">常规与引擎</button>
+        <button class="zh-tab" data-tab="history" role="tab" aria-selected="false">
+          历史批改与记录
+          <span id="zh-history-count" class="zh-tab-count">0</span>
+        </button>
+      </div>
+
+      <div class="zh-modal-body">
+        <!-- Tab 1: Settings -->
+        <div id="zh-panel-settings" class="zh-tab-panel active">
+          <div class="zh-setting-row zh-setting-row-card">
+            <div class="zh-setting-text">
+              <div class="zh-setting-label">自动将新会话英文标题转为中文</div>
+              <div class="zh-setting-desc">监听本地会话标注文件，零主模型消耗、无聊天尾巴</div>
+            </div>
+            <label class="zh-switch">
+              <input id="zh-enabled-toggle" type="checkbox" checked>
+              <span class="zh-slider"></span>
+            </label>
+          </div>
+
+          <div class="zh-field-group">
+            <div class="zh-field-label">翻译引擎</div>
+            <div class="zh-segmented" id="zh-provider-segment">
+              <button type="button" class="zh-seg-btn active" data-provider="free">免 Key 直译（推荐）</button>
+              <button type="button" class="zh-seg-btn" data-provider="llm">轻模型润色</button>
+            </div>
+            <div id="zh-free-hint" class="zh-hint-box">
+              优先调用 Google 翻译并自动降级至 MyMemory，内置专有名词保护（如 Antigravity / Codex / BIOS 等），零配置开箱即用。
+            </div>
+          </div>
+
+          <div id="zh-llm-section" class="zh-llm-box" style="display: none;">
+            <div class="zh-llm-presets">
+              <span class="zh-preset-label">快捷预设：</span>
+              <button type="button" class="zh-preset-chip" data-preset="deepseek">DeepSeek</button>
+              <button type="button" class="zh-preset-chip" data-preset="gemini">Gemini Flash-Lite</button>
+              <button type="button" class="zh-preset-chip" data-preset="ollama">Ollama 本地</button>
+            </div>
+
+            <div class="zh-grid-2">
+              <label class="zh-input-label">
+                <span>接口协议</span>
+                <select id="zh-llm-protocol" class="zh-input">
+                  <option value="openai">OpenAI 兼容</option>
+                  <option value="gemini">Google Gemini</option>
+                </select>
+              </label>
+              <label class="zh-input-label">
+                <span>模型名称</span>
+                <input id="zh-llm-model" class="zh-input" type="text" placeholder="deepseek-chat">
+              </label>
+            </div>
+
+            <label class="zh-input-label">
+              <span>API Base URL</span>
+              <input id="zh-llm-baseurl" class="zh-input" type="text" placeholder="https://api.deepseek.com/v1">
+            </label>
+
+            <label class="zh-input-label">
+              <div class="zh-input-label-row">
+                <span>API Key <small id="zh-apikey-status" class="zh-muted-inline"></small></span>
+                <button type="button" id="btn-zh-clear-key" class="zh-link-btn" style="display: none;">清除已存 Key</button>
+              </div>
+              <input id="zh-llm-apikey" class="zh-input" type="password" autocomplete="off" placeholder="留空则保持已存 Key（本地 Ollama 可不填）">
+            </label>
+
+            <div class="zh-hint-text">配置仅保存在本机 Sidecar 数据目录，不写入插件代码；超时或失败时自动降级为免 Key 翻译。</div>
+          </div>
+
+          <details class="zh-advanced">
+            <summary>高级选项（过滤与自定义保留词）</summary>
+            <div class="zh-advanced-body">
+              <label class="zh-checkbox-row">
+                <input id="zh-cjk-only-toggle" type="checkbox">
+                <span>仅当用户首句包含中文时才自动翻译</span>
+              </label>
+              <label class="zh-input-label">
+                <span>额外保留的英文专有名词（逗号分隔）</span>
+                <input id="zh-protected-terms" class="zh-input" type="text" placeholder="例如：OneGate, GuanData, MiHomo">
+              </label>
+            </div>
+          </details>
+
+          <div id="zh-test-output" class="zh-test-result" style="display: none;"></div>
+
+          <div class="zh-modal-actions">
+            <button type="button" id="btn-zh-test" class="icon-tool-btn zh-btn-md">测试翻译</button>
+            <button type="button" id="btn-zh-save" class="primary-btn-compact zh-btn-md">保存配置</button>
+          </div>
+        </div>
+
+        <!-- Tab 2: History Scan & Records -->
+        <div id="zh-panel-history" class="zh-tab-panel">
+          <div class="zh-batch-bar">
+            <button type="button" id="btn-zh-scan" class="icon-tool-btn zh-btn-md">扫描英文会话</button>
+            <button type="button" id="btn-zh-batch" class="primary-btn-compact zh-btn-md" disabled>批量转为中文</button>
+          </div>
+
+          <div id="zh-scan-box" class="zh-list-section" style="display: none;">
+            <div class="zh-section-head">
+              <span id="zh-scan-summary">扫描结果</span>
+              <label class="zh-select-all">
+                <input id="zh-select-all-chk" type="checkbox" checked>
+                <span>全选</span>
+              </label>
+            </div>
+            <div id="zh-scan-list" class="zh-scroll-list"></div>
+          </div>
+
+          <div class="zh-list-section">
+            <div class="zh-section-head">
+              <span>最近自动转换记录</span>
+              <span id="zh-records-meta" class="zh-muted-inline"></span>
+            </div>
+            <div id="zh-records-list" class="zh-scroll-list">
+              <div class="zh-empty-hint">暂无转换记录</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Floating Toast -->
   <div id="toast" class="toast" style="display: none;"></div>
 
   <!-- Frontend Logic -->
-  <script src="/app.js?v=1.3.0"></script>
+  <script src="/app.js?v=1.4.0"></script>
 </body>
 </html>

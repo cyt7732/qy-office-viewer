@@ -44,6 +44,11 @@
   - 精准路径校验：当目标文件不存在时不再静默替换，而是明确提示并展示同目录相似候选供用户主动点击打开。
 - **按需加载与安全加固**：按文档类型懒加载离线渲染库；Windows 原生打开/剪贴板采用 PowerShell `-EncodedCommand` 参数安全唤起、文件定位直调 `explorer.exe` 原字面参数，macOS/Linux 采用无 shell 数组传参；静态/文件接口带扩展名白名单校验。
 
+### 4. 自动中文会话标题（v1.4.0 新增）
+- **零侵入原生 Sidecar 实时监听**：复用同一 Sidecar 进程，基于 `fs.watch` 监听本地 `annotations/*.pbtxt`，自动识别顶层主会话的纯英文标题并直调本地 `ConversationService/UpdateConversation` 改为中文——零聊天尾巴、零主模型额度消耗、零额外常驻进程。
+- **免 Key 开箱即用 + 可选轻模型润色**：默认使用 Google Translate GTX（自动降级 MyMemory）并内置专有名词占位保护（避免将 `Antigravity` 等词误译）；可在侧边栏顶栏右上角设置抽屉中切换 OpenAI 兼容（DeepSeek / 本地 Ollama 等）或 Google Gemini 轻模型结合用户首句语境润色，失败自动回退免 Key 翻译。
+- **历史批量整理与单条撤销**：支持在面板抽屉中一键扫描并批量转换历史英文会话标题，所有转换均保留原标题记录，支持随时单条还原且不再覆盖用户手动重命名。
+
 ---
 
 ## 项目结构
@@ -62,7 +67,8 @@ qy-office-viewer/
         ├── sidecar.json               # Sidecar 入口、进程与 AUX_PANE 配置
         ├── package.json               # ES Module 声明
         ├── lib.mjs                    # 路径校验、CSV 编码识别与系统安全调用工具
-        ├── main.mjs                   # Node.js 后端（缓存静态路由、fs.watch 监听、表格解析、系统动作）
+        ├── zh-title.mjs               # 自动中文会话标题监听、翻译与本地 RPC 服务
+        ├── main.mjs                   # Node.js 后端（缓存静态路由、fs.watch 监听、表格解析、系统动作、中文标题 API）
         ├── index.html                 # 侧边栏页面骨架（按需懒加载引擎）
         ├── app.js                     # 前端渲染调度、PDF TextLayer 与热重载保位逻辑
         ├── styles.css                 # 主题自适应与文档仿真排版样式
@@ -120,6 +126,7 @@ qy-office-viewer/
 
 | 版本 | 发布日期 | 核心亮点 |
 | :--- | :--- | :--- |
+| **[v1.4.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.0)** | 2026-12-31 | 集成事件驱动「自动中文会话标题」Sidecar 服务（免 Key 双源自动降级 + 专有词保护 + 可选轻模型语境润色 + 面板设置抽屉与历史批量转换/单条还原） |
 | **[v1.3.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.3.0)** | 2026-12-03 | 新增伪 `.docx` 魔数探测与 LibreOffice PDF 兜底转换、宿主 `iframe` 复用通信协议、Excel 有效区裁剪与 2000 行懒加载展开及 PDF 多页尺寸异步校准 |
 | **[v1.2.2](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.2.2)** | 2026-11-23 | 补齐 macOS（访达高亮、UTF-8 `pbcopy`）与 Linux（D-Bus `FileManager1` 文件高亮回退链、Wayland/X11 剪贴板防挂起）跨平台能力，新增 `sync.sh` 与三端部署文档 |
 | **[v1.2.1](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.2.1)** | 2026-11-23 | 修复 Windows 无法唤起 WPS/默认程序与资源管理器定位的回归问题，定位改为直调 `explorer.exe` 原字面参数并修复 Store 版 `pwsh` 识别与失败自动回退 |

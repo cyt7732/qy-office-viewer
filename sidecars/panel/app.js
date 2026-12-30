@@ -2233,6 +2233,510 @@ function initEvents() {
   }, 250);
 
   startAdaptiveHeartbeat();
+  initZhTitleUI();
+}
+
+// ---------------------------------------------------------------------------
+// Automatic Chinese Conversation Title UI Controller
+// ---------------------------------------------------------------------------
+const zhTitleUiState = {
+  status: null,
+  selectedProvider: 'free',
+  clearApiKeyPending: false,
+  scannedCandidates: [],
+};
+
+const LLM_PRESETS = {
+  deepseek: {
+    protocol: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+  },
+  gemini: {
+    protocol: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-2.5-flash-lite',
+  },
+  ollama: {
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    model: 'qwen2.5:7b',
+  },
+};
+
+function setZhProviderUI(provider) {
+  zhTitleUiState.selectedProvider = provider === 'llm' ? 'llm' : 'free';
+  const seg = $('zh-provider-segment');
+  if (seg) {
+    seg.querySelectorAll('.zh-seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.provider === zhTitleUiState.selectedProvider);
+    });
+  }
+  const freeHint = $('zh-free-hint');
+  const llmSection = $('zh-llm-section');
+  if (freeHint) freeHint.style.display = zhTitleUiState.selectedProvider === 'free' ? 'block' : 'none';
+  if (llmSection) llmSection.style.display = zhTitleUiState.selectedProvider === 'llm' ? 'flex' : 'none';
+}
+
+function renderZhStatus(status) {
+  zhTitleUiState.status = status;
+  const triggerBtn = $('btn-zh-title');
+  const dot = $('zh-title-dot');
+  const badge = $('zh-modal-badge');
+  const countEl = $('zh-history-count');
+
+  if (!status || !status.available) {
+    if (dot) dot.classList.remove('active');
+    if (badge) {
+      badge.textContent = '不可用';
+      badge.classList.remove('online');
+    }
+    if (triggerBtn) triggerBtn.title = '自动中文会话标题（未检测到 Antigravity 接口凭据）';
+    return;
+  }
+
+  const enabled = Boolean(status.config?.enabled);
+  const watching = Boolean(status.watching);
+  const total = status.stats?.translatedTotal ?? 0;
+
+  if (dot) dot.classList.toggle('active', enabled);
+  if (triggerBtn) {
+    triggerBtn.title = enabled
+      ? `自动中文会话标题：运行中（已转换 ${total} 条）`
+      : '自动中文会话标题：已暂停（点击开启）';
+  }
+  if (badge) {
+    badge.textContent = enabled ? (watching ? '实时监听中' : '已开启') : '已暂停';
+    badge.classList.toggle('online', enabled);
+  }
+  if (countEl) countEl.textContent = String(total);
+
+  const enabledToggle = $('zh-enabled-toggle');
+  if (enabledToggle) enabledToggle.checked = enabled;
+
+  setZhProviderUI(status.config?.provider || 'free');
+
+  const cjkOnlyToggle = $('zh-cjk-only-toggle');
+  if (cjkOnlyToggle) cjkOnlyToggle.checked = Boolean(status.config?.onlyWhenSummaryHasCjk);
+
+  const termsInput = $('zh-protected-terms');
+  if (termsInput) {
+    termsInput.value = Array.isArray(status.config?.protectedTerms)
+      ? status.config.protectedTerms.join(', ')
+      : '';
+  }
+
+  const llm = status.config?.llm || {};
+  const protoEl = $('zh-llm-protocol');
+  const modelEl = $('zh-llm-model');
+  const urlEl = $('zh-llm-baseurl');
+  const keyInput = $('zh-llm-apikey');
+  const keyStatus = $('zh-apikey-status');
+  const clearKeyBtn = $('btn-zh-clear-key');
+
+  if (protoEl) protoEl.value = llm.protocol === 'gemini' ? 'gemini' : 'openai';
+  if (modelEl) modelEl.value = llm.model || '';
+  if (urlEl) urlEl.value = llm.baseUrl || '';
+  if (keyInput) keyInput.value = '';
+  zhTitleUiState.clearApiKeyPending = false;
+
+  if (keyStatus) {
+    keyStatus.textContent = llm.hasApiKey ? `（已存：${llm.apiKeyMasked}）` : '（未设置）';
+  }
+  if (clearKeyBtn) {
+    clearKeyBtn.style.display = llm.hasApiKey ? 'inline' : 'none';
+  }
+
+  renderZhRecordsList(status.recentRecords || []);
+}
+
+function renderZhRecordsList(records) {
+  const listEl = $('zh-records-list');
+  const metaEl = $('zh-records-meta');
+  if (!listEl) return;
+
+  listEl.innerHTML = '';
+  if (metaEl) metaEl.textContent = records.length > 0 ? `共 ${records.length} 条` : '';
+
+  if (!records || records.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'zh-empty-hint';
+    empty.textContent = '暂无转换记录；新会话出现英文标题时会自动转为中文';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  for (const rec of records) {
+    const card = document.createElement('div');
+    card.className = 'zh-item-card';
+
+    const main = document.createElement('div');
+    main.className = 'zh-item-main';
+
+    const newTitle = document.createElement('div');
+    newTitle.className = 'zh-item-title-new';
+    newTitle.textContent = rec.status === 'reverted'
+      ? `${rec.sourceTitle}（已还原）`
+      : rec.translatedTitle;
+
+    const oldTitle = document.createElement('div');
+    oldTitle.className = 'zh-item-title-old';
+    oldTitle.textContent = rec.status === 'reverted'
+      ? `原译文：${rec.translatedTitle}`
+      : `原标题：${rec.sourceTitle}`;
+
+    const meta = document.createElement('div');
+    meta.className = 'zh-item-meta';
+    meta.textContent = `${rec.provider || 'free'} · ${formatDate(rec.updatedAt)}`;
+
+    main.appendChild(newTitle);
+    main.appendChild(oldTitle);
+    main.appendChild(meta);
+    card.appendChild(main);
+
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    actionBtn.className = 'zh-mini-btn';
+    if (rec.status === 'reverted') {
+      actionBtn.textContent = '已还原';
+      actionBtn.disabled = true;
+    } else {
+      actionBtn.textContent = '还原';
+      actionBtn.addEventListener('click', async () => {
+        actionBtn.disabled = true;
+        actionBtn.textContent = '还原中...';
+        try {
+          await callApi('/api/zh-title/revert', {
+            method: 'POST',
+            body: { conversationId: rec.id },
+          });
+          toast('已还原原英文标题（后续不再自动修改该会话）', 'success');
+          await refreshZhTitleStatus();
+        } catch (err) {
+          toast(`还原失败: ${err.message}`, 'error');
+          actionBtn.disabled = false;
+          actionBtn.textContent = '还原';
+        }
+      });
+    }
+    card.appendChild(actionBtn);
+    listEl.appendChild(card);
+  }
+}
+
+function renderZhScanResults(candidates) {
+  zhTitleUiState.scannedCandidates = candidates || [];
+  const box = $('zh-scan-box');
+  const summaryEl = $('zh-scan-summary');
+  const listEl = $('zh-scan-list');
+  const batchBtn = $('btn-zh-batch');
+  const selectAllChk = $('zh-select-all-chk');
+  if (!box || !listEl) return;
+
+  box.style.display = 'flex';
+  listEl.innerHTML = '';
+
+  if (zhTitleUiState.scannedCandidates.length === 0) {
+    if (summaryEl) summaryEl.textContent = '扫描结果：未发现英文会话标题';
+    if (batchBtn) {
+      batchBtn.disabled = true;
+      batchBtn.textContent = '批量转为中文';
+    }
+    const empty = document.createElement('div');
+    empty.className = 'zh-empty-hint';
+    empty.textContent = '所有顶层会话标题均已包含中文，无需转换';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  if (summaryEl) {
+    summaryEl.textContent = `发现 ${zhTitleUiState.scannedCandidates.length} 条英文标题`;
+  }
+
+  const updateBatchBtn = () => {
+    const allChecks = listEl.querySelectorAll('input[data-conv-id]');
+    const checkedCount = listEl.querySelectorAll('input[data-conv-id]:checked').length;
+    if (selectAllChk) {
+      selectAllChk.checked = allChecks.length > 0 && checkedCount === allChecks.length;
+    }
+    if (batchBtn) {
+      batchBtn.disabled = checkedCount === 0;
+      batchBtn.textContent = checkedCount > 0 ? `批量转为中文 (${checkedCount})` : '批量转为中文';
+    }
+  };
+
+  for (const item of zhTitleUiState.scannedCandidates) {
+    const card = document.createElement('label');
+    card.className = 'zh-item-card';
+    card.style.cursor = 'pointer';
+
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = !item.previouslyReverted;
+    chk.dataset.convId = item.id;
+    chk.style.marginTop = '2px';
+    chk.addEventListener('change', updateBatchBtn);
+
+    const main = document.createElement('div');
+    main.className = 'zh-item-main';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'zh-item-title-new';
+    titleEl.textContent = item.previouslyReverted ? `${item.title}（曾撤销）` : item.title;
+
+    const subEl = document.createElement('div');
+    subEl.className = 'zh-item-title-old';
+    subEl.textContent = item.summary || '（无首句摘要）';
+
+    main.appendChild(titleEl);
+    main.appendChild(subEl);
+
+    card.appendChild(chk);
+    card.appendChild(main);
+    listEl.appendChild(card);
+  }
+
+  updateBatchBtn();
+}
+
+function collectZhConfigFromForm() {
+  const termsRaw = ($('zh-protected-terms')?.value || '').trim();
+  const protectedTerms = termsRaw
+    ? termsRaw.split(/[,，\r\n]+/).map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  return {
+    enabled: Boolean($('zh-enabled-toggle')?.checked),
+    provider: zhTitleUiState.selectedProvider,
+    onlyWhenSummaryHasCjk: Boolean($('zh-cjk-only-toggle')?.checked),
+    protectedTerms,
+    llm: {
+      protocol: $('zh-llm-protocol')?.value || 'openai',
+      baseUrl: ($('zh-llm-baseurl')?.value || '').trim(),
+      model: ($('zh-llm-model')?.value || '').trim(),
+      apiKey: ($('zh-llm-apikey')?.value || '').trim(),
+      clearApiKey: zhTitleUiState.clearApiKeyPending,
+    },
+  };
+}
+
+async function refreshZhTitleStatus() {
+  try {
+    const status = await callApi('/api/zh-title/status');
+    renderZhStatus(status);
+    return status;
+  } catch {
+    const btn = $('btn-zh-title');
+    if (btn) btn.style.display = 'none';
+    return null;
+  }
+}
+
+function openZhTitleModal() {
+  const modal = $('zh-title-modal');
+  if (!modal) return;
+  modal.style.display = 'flex';
+  const testOut = $('zh-test-output');
+  if (testOut) testOut.style.display = 'none';
+  refreshZhTitleStatus();
+}
+
+function closeZhTitleModal() {
+  const modal = $('zh-title-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+function initZhTitleUI() {
+  const triggerBtn = $('btn-zh-title');
+  const modal = $('zh-title-modal');
+  if (!triggerBtn || !modal) return;
+
+  // Hide button inside embedded third-party iframe mode if desired? Keep accessible unless API unavailable.
+  refreshZhTitleStatus();
+
+  triggerBtn.addEventListener('click', openZhTitleModal);
+  $('btn-zh-close')?.addEventListener('click', closeZhTitleModal);
+
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeZhTitleModal();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal.style.display !== 'none') {
+      closeZhTitleModal();
+    }
+  });
+
+  // Tab switch
+  modal.querySelectorAll('.zh-tab').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      const target = tabBtn.dataset.tab;
+      modal.querySelectorAll('.zh-tab').forEach((b) => {
+        const active = b.dataset.tab === target;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+      $('zh-panel-settings')?.classList.toggle('active', target === 'settings');
+      $('zh-panel-history')?.classList.toggle('active', target === 'history');
+    });
+  });
+
+  // Instant toggle for main enabled switch
+  $('zh-enabled-toggle')?.addEventListener('change', async (e) => {
+    const enabled = Boolean(e.target.checked);
+    try {
+      const status = await callApi('/api/zh-title/config', {
+        method: 'POST',
+        body: { enabled },
+      });
+      renderZhStatus(status);
+      toast(enabled ? '已开启自动中文会话标题' : '已暂停自动中文会话标题', 'success');
+    } catch (err) {
+      e.target.checked = !enabled;
+      toast(`切换失败: ${err.message}`, 'error');
+    }
+  });
+
+  // Provider segmented buttons
+  $('zh-provider-segment')?.querySelectorAll('.zh-seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setZhProviderUI(btn.dataset.provider));
+  });
+
+  // LLM preset chips
+  modal.querySelectorAll('.zh-preset-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const preset = LLM_PRESETS[chip.dataset.preset];
+      if (!preset) return;
+      if ($('zh-llm-protocol')) $('zh-llm-protocol').value = preset.protocol;
+      if ($('zh-llm-baseurl')) $('zh-llm-baseurl').value = preset.baseUrl;
+      if ($('zh-llm-model')) $('zh-llm-model').value = preset.model;
+      toast(`已填入 ${chip.textContent} 预设参数`, 'info');
+    });
+  });
+
+  // Clear stored API key
+  $('btn-zh-clear-key')?.addEventListener('click', () => {
+    zhTitleUiState.clearApiKeyPending = true;
+    if ($('zh-llm-apikey')) $('zh-llm-apikey').value = '';
+    if ($('zh-apikey-status')) $('zh-apikey-status').textContent = '（保存后将清除）';
+  });
+
+  // Save config
+  $('btn-zh-save')?.addEventListener('click', async () => {
+    const btn = $('btn-zh-save');
+    btn.disabled = true;
+    try {
+      const payload = collectZhConfigFromForm();
+      const status = await callApi('/api/zh-title/config', {
+        method: 'POST',
+        body: payload,
+      });
+      renderZhStatus(status);
+      toast('自动中文标题配置已保存', 'success');
+    } catch (err) {
+      toast(`保存失败: ${err.message}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Test translation
+  $('btn-zh-test')?.addEventListener('click', async () => {
+    const btn = $('btn-zh-test');
+    const outEl = $('zh-test-output');
+    btn.disabled = true;
+    btn.textContent = '测试中...';
+    if (outEl) {
+      outEl.style.display = 'none';
+      outEl.classList.remove('error');
+    }
+    try {
+      const res = await callApi('/api/zh-title/test', {
+        method: 'POST',
+        body: {
+          text: 'Antigravity Recent Release Notes',
+          summary: '看看 Antigravity 最近的更新日志',
+          config: collectZhConfigFromForm(),
+        },
+      });
+      if (outEl) {
+        outEl.style.display = 'block';
+        outEl.textContent = `测试成功（${res.provider} · ${res.elapsedMs}ms）：${res.input} → ${res.output}` +
+          (res.fallbackReason ? `（已自动降级：${res.fallbackReason}）` : '');
+      }
+    } catch (err) {
+      if (outEl) {
+        outEl.style.display = 'block';
+        outEl.classList.add('error');
+        outEl.textContent = `测试失败：${err.message}`;
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '测试翻译';
+    }
+  });
+
+  // Scan historical English conversations
+  $('btn-zh-scan')?.addEventListener('click', async () => {
+    const btn = $('btn-zh-scan');
+    btn.disabled = true;
+    btn.textContent = '扫描中...';
+    try {
+      const res = await callApi('/api/zh-title/scan');
+      renderZhScanResults(res.candidates || []);
+    } catch (err) {
+      toast(`扫描失败: ${err.message}`, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '扫描英文会话';
+    }
+  });
+
+  // Select all toggle
+  $('zh-select-all-chk')?.addEventListener('change', (e) => {
+    const checked = Boolean(e.target.checked);
+    const listEl = $('zh-scan-list');
+    if (!listEl) return;
+    listEl.querySelectorAll('input[data-conv-id]').forEach((chk) => {
+      chk.checked = checked;
+    });
+    const batchBtn = $('btn-zh-batch');
+    const count = checked ? listEl.querySelectorAll('input[data-conv-id]').length : 0;
+    if (batchBtn) {
+      batchBtn.disabled = count === 0;
+      batchBtn.textContent = count > 0 ? `批量转为中文 (${count})` : '批量转为中文';
+    }
+  });
+
+  // Batch translate selected
+  $('btn-zh-batch')?.addEventListener('click', async () => {
+    const listEl = $('zh-scan-list');
+    const batchBtn = $('btn-zh-batch');
+    if (!listEl || !batchBtn) return;
+
+    const ids = Array.from(listEl.querySelectorAll('input[data-conv-id]:checked'))
+      .map((chk) => chk.dataset.convId)
+      .filter(Boolean);
+    if (ids.length === 0) return;
+
+    batchBtn.disabled = true;
+    batchBtn.textContent = `转换中 (0/${ids.length})...`;
+    try {
+      const res = await callApi('/api/zh-title/batch', {
+        method: 'POST',
+        body: { ids },
+      });
+      toast(`批量转换完成：成功 ${res.translatedCount} 条` + (res.errorCount ? `，失败 ${res.errorCount} 条` : ''), 'success');
+      await refreshZhTitleStatus();
+      // Refresh scan list so completed items disappear
+      const scanRes = await callApi('/api/zh-title/scan');
+      renderZhScanResults(scanRes.candidates || []);
+    } catch (err) {
+      toast(`批量转换失败: ${err.message}`, 'error');
+      batchBtn.disabled = false;
+      batchBtn.textContent = `批量转为中文 (${ids.length})`;
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------

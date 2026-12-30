@@ -34,10 +34,12 @@ import {
   safeStat,
   sanitizeCmapFileName,
 } from './lib.mjs';
+import { ZhTitleService } from './zh-title.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STARTED_AT = Date.now();
 const app = new SidecarApp();
+const zhTitleService = new ZhTitleService();
 
 const NO_CACHE_HEADERS = {
   'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -139,13 +141,80 @@ app.api('/api/vendor/cmap', async (data) => {
 // ---------------------------------------------------------------------------
 // System & Diagnostic API
 // ---------------------------------------------------------------------------
-app.api('/api/status', () => ({
-  name: 'qy-office-viewer',
-  version: '1.3.0',
-  node: process.version,
-  platform: `${platform()} ${release()}`,
-  uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
-}), 'GET');
+app.api('/api/status', () => {
+  const zhStatus = zhTitleService.getStatus();
+  return {
+    name: 'qy-office-viewer',
+    version: '1.4.0',
+    node: process.version,
+    platform: `${platform()} ${release()}`,
+    uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
+    zhTitle: {
+      available: zhStatus.available,
+      enabled: zhStatus.config.enabled,
+      watching: zhStatus.watching,
+      provider: zhStatus.config.provider,
+      translatedTotal: zhStatus.stats.translatedTotal,
+    },
+  };
+}, 'GET');
+
+// ---------------------------------------------------------------------------
+// Automatic Chinese Conversation Title APIs
+// ---------------------------------------------------------------------------
+app.api('/api/zh-title/status', () => zhTitleService.getStatus(), 'GET');
+
+app.api('/api/zh-title/config', (data) => {
+  try {
+    return zhTitleService.updateConfig(data || {});
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message }, 400);
+  }
+}, 'POST');
+
+app.api('/api/zh-title/test', async (data) => {
+  try {
+    return await zhTitleService.testTranslation({
+      text: data?.text,
+      summary: data?.summary,
+      overrideConfig: data?.config || null,
+    });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message }, 500);
+  }
+}, 'POST');
+
+app.api('/api/zh-title/scan', async (data) => {
+  try {
+    const includeArchived = data?.includeArchived === '1' || data?.includeArchived === 'true';
+    return await zhTitleService.scanEnglishConversations({ includeArchived });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message }, 500);
+  }
+}, 'GET');
+
+app.api('/api/zh-title/batch', async (data) => {
+  try {
+    const ids = Array.isArray(data?.ids) ? data.ids : null;
+    const includeArchived = Boolean(data?.includeArchived);
+    const limit = Number.isFinite(Number(data?.limit)) ? Math.max(1, Math.min(200, Number(data.limit))) : 50;
+    return await zhTitleService.translateBatch({ ids, includeArchived, limit });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message }, 500);
+  }
+}, 'POST');
+
+app.api('/api/zh-title/revert', async (data) => {
+  try {
+    const res = await zhTitleService.revertConversation(data?.conversationId);
+    if (!res.ok) {
+      return jsonResponse(res, 400);
+    }
+    return res;
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message }, 500);
+  }
+}, 'POST');
 
 // ---------------------------------------------------------------------------
 // Single Active Directory Watcher (fs.watch + 150ms debounce)
@@ -1108,6 +1177,12 @@ app.api('/api/action/copy-clipboard', async (data) => {
 });
 
 app.run();
+
+try {
+  zhTitleService.start();
+} catch (err) {
+  console.error('[zh-title] Failed to start service:', err);
+}
 
 // Idle warmup for backend XLSX engine to avoid cold vm compilation on first open
 const warmupTimer = setTimeout(() => {
