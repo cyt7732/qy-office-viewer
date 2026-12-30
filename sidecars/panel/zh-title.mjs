@@ -88,16 +88,20 @@ export const DEFAULT_PROTECTED_TERMS = [
 
 const UUID_PBTXT_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.pbtxt$/i;
 const CJK_RE = /[\u4e00-\u9fff]/;
+const WORKER_TAG = 'qy-zh-title-worker';
+const WORKER_TITLE = '中文标题润色任务';
 const MAX_STATE_RECORDS = 500;
 const DEBOUNCE_MS = 1200;
 const CATCHUP_WINDOW_MS = 15 * 60 * 1000;
 const WATCH_ACTIVITY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_CATCHUP_ITEMS = 5;
+const ANTIGRAVITY_BATCH_CHUNK_SIZE = 12;
 
 export function createDefaultConfig() {
   return {
     enabled: true,
-    provider: 'free', // 'free' | 'llm'
+    provider: 'antigravity', // 'antigravity' | 'free' | 'llm'
+    antigravityModel: 'flash_lite', // 'flash_lite' | 'flash'
     onlyWhenSummaryHasCjk: false,
     protectedTerms: [],
     llm: {
@@ -231,6 +235,45 @@ export function isTopLevelConversation(conv) {
   if (meta.parentConversationId && meta.parentConversationId !== '') return false;
   if (meta.rootConversationId && meta.rootConversationId !== conv.id) return false;
   return true;
+}
+
+export function isWorkerConversation(conv) {
+  if (!conv) return false;
+  const metaTags = Array.isArray(conv.metadata?.tags) ? conv.metadata.tags : [];
+  const annTags = Array.isArray(conv.annotations?.tags) ? conv.annotations.tags : [];
+  return metaTags.includes(WORKER_TAG) || annTags.includes(WORKER_TAG);
+}
+
+export function extractJsonObjectFromText(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const stripped = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    const direct = JSON.parse(stripped);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return direct;
+    }
+  } catch {
+    // try substring extraction below
+  }
+
+  const firstBrace = stripped.indexOf('{');
+  const lastBrace = stripped.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function normalizeProtectedTerms(customTerms = []) {
@@ -540,8 +583,234 @@ async function translateWithLlm(englishTitle, summary, llmConfig, timeoutMs = 10
   return { title: cleaned, provider: `llm-openai:${targetModel}` };
 }
 
-export async function translateTitle(englishTitle, { summary = '', config = createDefaultConfig() } = {}) {
+// ---------------------------------------------------------------------------
+// Antigravity Built-in Light Model Provider (Zero External API Key)
+// Creates an ephemeral worker conversation in Sidecar's isolated project,
+// reads the single-turn reply, and immediately deletes it.
+// ---------------------------------------------------------------------------
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildAntigravityBatchPrompt(items) {
+  const payload = items.map((item) => ({
+    id: item.id,
+    title: String(item.title || '').trim(),
+    summary: String(item.summary || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+  }));
+
+  return [
+    '你是会话标题中文润色助手。禁止调用任何工具、禁止读文件、禁止联网搜索，直接回答。',
+    '请根据下方每条会话的英文原标题（title）和用户首句（summary），分别生成一个精炼自然的简体中文标题：',
+    '1. 长度控制在 6~15 个字（最多不超过 18 字），贴合真实意图，不要硬凑“排查与解析”“讨论与分析”等冗长后缀；',
+    '2. 保留必要的产品名、软件名与技术缩写原文（如 Antigravity、WPS、Alt+Tab、Codex、BIOS、GitHub 等）；',
+    '3. 严格只输出一个 JSON 对象，键为对应 id，值为中文标题，不要输出 Markdown 代码块或任何解释。',
+    '',
+    JSON.stringify(payload, null, 2),
+  ].join('\n');
+}
+
+async function readLastPlannerTextFromTranscript(transcriptPath, retries = 8, delayMs = 150) {
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      const raw = await readFile(transcriptPath, 'utf8');
+      const lines = raw.split(/\r?\n/).filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          const entry = JSON.parse(lines[i]);
+          if (entry?.type === 'PLANNER_RESPONSE') {
+            const text = entry.content || entry.response || '';
+            if (typeof text === 'string' && text.trim()) {
+              return text.trim();
+            }
+          }
+        } catch {
+          // ignore malformed partial line
+        }
+      }
+    } catch {
+      // file not flushed yet
+    }
+    if (attempt + 1 < retries) {
+      await sleep(delayMs);
+    }
+  }
+  return '';
+}
+
+export async function translateItemsWithAntigravity(items, {
+  model = 'flash_lite',
+  lsOptions = {},
+  appDataDir = process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity'),
+  projectId = '',
+  activeWorkerIds = null,
+  timeoutMs = 25000,
+} = {}) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { map: new Map(), provider: `antigravity:${model}` };
+  }
+
+  const targetModel = model === 'flash' ? 'flash' : 'flash_lite';
+  const createBody = {
+    title: WORKER_TITLE,
+    model: targetModel,
+    tags: [WORKER_TAG],
+    prompt: [{ text: buildAntigravityBatchPrompt(items) }],
+  };
+  if (projectId) {
+    createBody.projectId = projectId;
+  }
+
+  const created = await callConversationService('CreateConversation', createBody, {
+    ...lsOptions,
+    timeoutMs: 12000,
+  });
+  const workerId = created?.conversation?.id;
+  if (!workerId) {
+    throw new Error('Antigravity CreateConversation 未返回会话 ID');
+  }
+
+  if (activeWorkerIds) activeWorkerIds.add(workerId);
+
+  try {
+    // Note: Do NOT archive while running — Antigravity cancels active model execution
+    // when a running conversation is archived. The worker lives inside Sidecar's isolated
+    // project and is deleted immediately in `finally`.
+    const transcriptPath = join(appDataDir, 'brain', workerId, '.system_generated', 'logs', 'transcript.jsonl');
+    const deadline = Date.now() + timeoutMs;
+    let seenRunning = created?.conversation?.state?.runState === 'RUN_STATE_RUNNING';
+    let idleStreak = 0;
+    let replyText = '';
+
+    while (Date.now() < deadline) {
+      await sleep(400);
+
+      // Check transcript directly first so we catch fast completions even if
+      // RUN_STATE_RUNNING finished between two polls.
+      replyText = await readLastPlannerTextFromTranscript(transcriptPath, 1, 0);
+      const conv = await callConversationService(
+        'GetConversation',
+        { conversationId: workerId },
+        { ...lsOptions, timeoutMs: 6000 }
+      );
+      const runState = conv?.state?.runState || '';
+
+      if (runState === 'RUN_STATE_RUNNING') {
+        seenRunning = true;
+        idleStreak = 0;
+        continue;
+      }
+
+      if (runState === 'RUN_STATE_IDLE') {
+        if (replyText) {
+          break;
+        }
+        idleStreak += 1;
+        // If we already observed RUNNING and returned to IDLE, allow a couple ticks for transcript flush
+        if (seenRunning && idleStreak >= 4) {
+          break;
+        }
+        // If it never left IDLE after ~6s, give up instead of waiting full timeout
+        if (!seenRunning && idleStreak >= 15) {
+          break;
+        }
+      }
+    }
+
+    if (!replyText) {
+      replyText = await readLastPlannerTextFromTranscript(transcriptPath, 6, 150);
+    }
+    if (!replyText) {
+      throw new Error('未读取到 Antigravity 内置模型输出');
+    }
+
+    const resultMap = new Map();
+    const parsedJson = extractJsonObjectFromText(replyText);
+
+    if (parsedJson) {
+      for (const item of items) {
+        const rawVal = parsedJson[item.id];
+        if (typeof rawVal === 'string') {
+          const cleaned = cleanTranslatedTitle(rawVal);
+          if (cleaned && containsCjk(cleaned)) {
+            resultMap.set(item.id, cleaned);
+          }
+        }
+      }
+    } else if (items.length === 1) {
+      // Graceful fallback if single-item output was plain text instead of JSON
+      const cleaned = cleanTranslatedTitle(replyText);
+      if (cleaned && containsCjk(cleaned)) {
+        resultMap.set(items[0].id, cleaned);
+      }
+    }
+
+    if (resultMap.size === 0) {
+      throw new Error('Antigravity 内置模型返回格式无法解析为中文标题');
+    }
+
+    return {
+      map: resultMap,
+      provider: `antigravity:${targetModel}`,
+    };
+  } finally {
+    try {
+      await callConversationService('DeleteConversation', { conversationId: workerId }, {
+        ...lsOptions,
+        timeoutMs: 6000,
+      });
+    } catch (delErr) {
+      console.warn(`[zh-title] 清理临时翻译会话 ${workerId.slice(0, 8)} 失败:`, delErr.message);
+    }
+    if (activeWorkerIds) {
+      const cleanupTimer = setTimeout(() => activeWorkerIds.delete(workerId), 2500);
+      if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
+    }
+  }
+}
+
+export async function translateTitle(englishTitle, {
+  summary = '',
+  config = createDefaultConfig(),
+  antigravityCtx = null,
+} = {}) {
   const protectedTerms = normalizeProtectedTerms(config?.protectedTerms);
+
+  if (config?.provider === 'antigravity') {
+    if (antigravityCtx?.hasCredentials) {
+      try {
+        const { map, provider } = await translateItemsWithAntigravity(
+          [{ id: '0', title: englishTitle, summary }],
+          {
+            model: config.antigravityModel || 'flash_lite',
+            lsOptions: antigravityCtx.lsOptions,
+            appDataDir: antigravityCtx.appDataDir,
+            projectId: antigravityCtx.projectId,
+            activeWorkerIds: antigravityCtx.activeWorkerIds,
+          }
+        );
+        const translated = map.get('0');
+        if (translated) {
+          return { title: translated, provider };
+        }
+        throw new Error('内置模型未返回有效中文标题');
+      } catch (agErr) {
+        console.warn(`[zh-title] Antigravity 内置模型失败，自动降级至免 Key 翻译: ${agErr.message}`);
+        const fallback = await translateFree(englishTitle, protectedTerms);
+        return {
+          ...fallback,
+          provider: `${fallback.provider} (降级)`,
+          fallbackReason: agErr.message,
+        };
+      }
+    }
+    const fallback = await translateFree(englishTitle, protectedTerms);
+    return {
+      ...fallback,
+      provider: `${fallback.provider} (降级)`,
+      fallbackReason: '缺少 Antigravity 本地接口凭据',
+    };
+  }
 
   if (config?.provider === 'llm') {
     try {
@@ -583,6 +852,7 @@ export class ZhTitleService {
 
     this.lsAddress = options.lsAddress ?? process.env.ANTIGRAVITY_LS_ADDRESS;
     this.csrfToken = options.csrfToken ?? process.env.ANTIGRAVITY_CSRF_TOKEN;
+    this.projectId = options.projectId ?? this.#resolveSidecarProjectId();
 
     this.config = this.#loadConfig();
     this.state = this.#loadState();
@@ -593,9 +863,39 @@ export class ZhTitleService {
     this.debounceTimers = new Map(); // id -> timeout
     this.lastSeenTitle = new Map(); // id -> raw title from .pbtxt
     this.inFlightIds = new Set();
+    this.activeWorkerIds = new Set();
     this.batchRunning = false;
     this.lastError = null;
     this.startedAt = Date.now();
+  }
+
+  #resolveSidecarProjectId() {
+    if (process.env.ANTIGRAVITY_PROJECT_ID) {
+      return process.env.ANTIGRAVITY_PROJECT_ID;
+    }
+    try {
+      const cfgPath = join(homedir(), '.gemini', 'config', 'config.json');
+      if (existsSync(cfgPath)) {
+        const parsed = JSON.parse(readFileSync(cfgPath, 'utf8'));
+        const pid = parsed?.sidecars?.['qy-office-viewer/panel']?.projectId;
+        if (typeof pid === 'string' && pid.trim()) {
+          return pid.trim();
+        }
+      }
+    } catch {
+      // ignore config lookup failure
+    }
+    return '';
+  }
+
+  #antigravityContext() {
+    return {
+      hasCredentials: this.hasLsCredentials(),
+      lsOptions: this.#lsOptions(),
+      appDataDir: this.appDataDir,
+      projectId: this.projectId,
+      activeWorkerIds: this.activeWorkerIds,
+    };
   }
 
   #ensureDataDir() {
@@ -625,9 +925,14 @@ export class ZhTitleService {
     try {
       if (!existsSync(this.configPath)) return defaults;
       const raw = JSON.parse(readFileSync(this.configPath, 'utf8'));
+      const provider = ['antigravity', 'free', 'llm'].includes(raw.provider)
+        ? raw.provider
+        : defaults.provider;
+      const antigravityModel = raw.antigravityModel === 'flash' ? 'flash' : 'flash_lite';
       return {
         enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
-        provider: raw.provider === 'llm' ? 'llm' : 'free',
+        provider,
+        antigravityModel,
         onlyWhenSummaryHasCjk: Boolean(raw.onlyWhenSummaryHasCjk),
         protectedTerms: Array.isArray(raw.protectedTerms)
           ? raw.protectedTerms.map((s) => String(s || '').trim()).filter(Boolean)
@@ -814,7 +1119,7 @@ export class ZhTitleService {
 
   async #handleAnnotationEvent(conversationId) {
     if (!this.config.enabled) return;
-    if (this.inFlightIds.has(conversationId)) return;
+    if (this.inFlightIds.has(conversationId) || this.activeWorkerIds.has(conversationId)) return;
 
     // Fast local pre-filter on the tiny .pbtxt file (0 RPC calls when already CJK or unchanged)
     const pbtxtPath = join(this.annotationsDir, `${conversationId}.pbtxt`);
@@ -862,9 +1167,12 @@ export class ZhTitleService {
     }
   }
 
-  async #processConversationObject(conv, { force = false, source = 'watch' } = {}) {
+  async #processConversationObject(conv, { force = false, source = 'watch', preTranslated = null } = {}) {
     if (!conv || !conv.id) {
       return { ok: false, skipped: true, reason: 'invalid-conversation' };
+    }
+    if (this.activeWorkerIds.has(conv.id) || isWorkerConversation(conv)) {
+      return { ok: false, skipped: true, reason: 'worker' };
     }
     if (!isTopLevelConversation(conv)) {
       return { ok: false, skipped: true, reason: 'subagent' };
@@ -898,9 +1206,10 @@ export class ZhTitleService {
       return { ok: false, skipped: true, reason: 'already-handled' };
     }
 
-    const result = await translateTitle(currentTitle, {
+    const result = preTranslated || await translateTitle(currentTitle, {
       summary,
       config: this.config,
+      antigravityCtx: this.#antigravityContext(),
     });
 
     const newTitle = result.title;
@@ -990,7 +1299,7 @@ export class ZhTitleService {
       const resp = await callConversationService('ListConversations', body, this.#lsOptions());
       const page = Array.isArray(resp?.conversations) ? resp.conversations : [];
       for (const conv of page) {
-        if (isTopLevelConversation(conv)) {
+        if (isTopLevelConversation(conv) && !isWorkerConversation(conv) && !this.activeWorkerIds.has(conv.id)) {
           items.push(conv);
         }
       }
@@ -1056,20 +1365,83 @@ export class ZhTitleService {
           .slice(0, limit);
       }
 
-      for (const conv of targets) {
-        if (this.inFlightIds.has(conv.id)) continue;
-        this.inFlightIds.add(conv.id);
-        try {
-          const res = await this.#processConversationObject(conv, { force: true, source: 'batch' });
-          if (res.ok && res.record) {
-            results.push(res.record);
-          } else if (res.error) {
-            errors.push({ id: conv.id, title: conv.annotations?.title || '', error: res.error });
+      // Fast chunked batching when using Antigravity built-in light model:
+      // translates up to 12 conversations per single ephemeral flash_lite call!
+      if (this.config.provider === 'antigravity' && this.hasLsCredentials() && targets.length > 0) {
+        for (let offset = 0; offset < targets.length; offset += ANTIGRAVITY_BATCH_CHUNK_SIZE) {
+          const chunk = targets.slice(offset, offset + ANTIGRAVITY_BATCH_CHUNK_SIZE);
+          const preMap = new Map();
+          let batchProvider = `antigravity:${this.config.antigravityModel || 'flash_lite'}`;
+
+          try {
+            const batchInput = chunk.map((c) => ({
+              id: c.id,
+              title: String(c.annotations?.title || '').trim(),
+              summary: String(c.state?.summary || '').trim(),
+            }));
+            const batchOut = await translateItemsWithAntigravity(batchInput, {
+              model: this.config.antigravityModel || 'flash_lite',
+              lsOptions: this.#lsOptions(),
+              appDataDir: this.appDataDir,
+              projectId: this.projectId,
+              activeWorkerIds: this.activeWorkerIds,
+              timeoutMs: 35000,
+            });
+            batchProvider = batchOut.provider;
+            for (const [cid, zhTitle] of batchOut.map.entries()) {
+              preMap.set(cid, zhTitle);
+            }
+          } catch (chunkErr) {
+            console.warn(`[zh-title] 批量内置模型润色失败，自动降级逐条免 Key 翻译: ${chunkErr.message}`);
           }
-        } catch (err) {
-          errors.push({ id: conv.id, title: conv.annotations?.title || '', error: err.message });
-        } finally {
-          this.inFlightIds.delete(conv.id);
+
+          for (const conv of chunk) {
+            if (this.inFlightIds.has(conv.id)) continue;
+            this.inFlightIds.add(conv.id);
+            try {
+              const zhTitle = preMap.get(conv.id);
+              let preTranslated = null;
+              if (zhTitle) {
+                preTranslated = { title: zhTitle, provider: batchProvider };
+              } else {
+                // Fallback single item to free translator to avoid spawning another worker per failure
+                const protectedTerms = normalizeProtectedTerms(this.config.protectedTerms);
+                const fb = await translateFree(String(conv.annotations?.title || '').trim(), protectedTerms);
+                preTranslated = { ...fb, provider: `${fb.provider} (降级)` };
+              }
+              const res = await this.#processConversationObject(conv, {
+                force: true,
+                source: 'batch',
+                preTranslated,
+              });
+              if (res.ok && res.record) {
+                results.push(res.record);
+              } else if (res.error) {
+                errors.push({ id: conv.id, title: conv.annotations?.title || '', error: res.error });
+              }
+            } catch (err) {
+              errors.push({ id: conv.id, title: conv.annotations?.title || '', error: err.message });
+            } finally {
+              this.inFlightIds.delete(conv.id);
+            }
+          }
+        }
+      } else {
+        for (const conv of targets) {
+          if (this.inFlightIds.has(conv.id)) continue;
+          this.inFlightIds.add(conv.id);
+          try {
+            const res = await this.#processConversationObject(conv, { force: true, source: 'batch' });
+            if (res.ok && res.record) {
+              results.push(res.record);
+            } else if (res.error) {
+              errors.push({ id: conv.id, title: conv.annotations?.title || '', error: res.error });
+            }
+          } catch (err) {
+            errors.push({ id: conv.id, title: conv.annotations?.title || '', error: err.message });
+          } finally {
+            this.inFlightIds.delete(conv.id);
+          }
         }
       }
 
@@ -1119,6 +1491,7 @@ export class ZhTitleService {
     return {
       enabled: this.config.enabled,
       provider: this.config.provider,
+      antigravityModel: this.config.antigravityModel,
       onlyWhenSummaryHasCjk: this.config.onlyWhenSummaryHasCjk,
       protectedTerms: this.config.protectedTerms,
       llm: {
@@ -1137,8 +1510,11 @@ export class ZhTitleService {
     if (typeof patch.enabled === 'boolean') {
       this.config.enabled = patch.enabled;
     }
-    if (patch.provider === 'free' || patch.provider === 'llm') {
+    if (['antigravity', 'free', 'llm'].includes(patch.provider)) {
       this.config.provider = patch.provider;
+    }
+    if (patch.antigravityModel === 'flash' || patch.antigravityModel === 'flash_lite') {
+      this.config.antigravityModel = patch.antigravityModel;
     }
     if (typeof patch.onlyWhenSummaryHasCjk === 'boolean') {
       this.config.onlyWhenSummaryHasCjk = patch.onlyWhenSummaryHasCjk;
@@ -1178,11 +1554,18 @@ export class ZhTitleService {
   }
 
   async testTranslation({ text, summary = '', overrideConfig = null } = {}) {
-    const sample = String(text || 'Antigravity Recent Release Notes').trim();
+    const sample = String(text || 'Dungeon Record Deletion Logic').trim();
+    const sampleSummary = summary || (text ? '' : '目前最后一条记录不能删除，删除时要求删除整条打本记录。');
+    const overrideProvider = overrideConfig?.provider;
     const mergedConfig = overrideConfig
       ? {
           ...this.config,
-          provider: overrideConfig.provider === 'llm' ? 'llm' : (overrideConfig.provider === 'free' ? 'free' : this.config.provider),
+          provider: ['antigravity', 'free', 'llm'].includes(overrideProvider)
+            ? overrideProvider
+            : this.config.provider,
+          antigravityModel: overrideConfig.antigravityModel === 'flash'
+            ? 'flash'
+            : (overrideConfig.antigravityModel === 'flash_lite' ? 'flash_lite' : this.config.antigravityModel),
           protectedTerms: overrideConfig.protectedTerms !== undefined
             ? (Array.isArray(overrideConfig.protectedTerms)
                 ? overrideConfig.protectedTerms
@@ -1199,7 +1582,11 @@ export class ZhTitleService {
       : this.config;
 
     const t0 = Date.now();
-    const res = await translateTitle(sample, { summary, config: mergedConfig });
+    const res = await translateTitle(sample, {
+      summary: sampleSummary,
+      config: mergedConfig,
+      antigravityCtx: this.#antigravityContext(),
+    });
     return {
       ok: true,
       input: sample,

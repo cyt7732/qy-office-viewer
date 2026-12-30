@@ -4,6 +4,17 @@
 
 ---
 
+## [v1.4.1] - 2026-12-31
+
+### 新增与优化 (Added & Changed)
+- **原生调用 Antigravity 内置轻模型润色（免配外部 API Key，设为默认推荐引擎）** (`sidecars/panel/zh-title.mjs`, `sidecars/panel/index.html`, `sidecars/panel/styles.css`, `sidecars/panel/app.js`)：
+  - 新增 `antigravity` 翻译引擎（可选 `flash_lite` 极速省额或 `flash`），直接复用本机已登录的 Antigravity 账号能力，结合英文原标题与用户首句 `state.summary` 生成地道精炼的简体中文标题；
+  - 每次润色在 Sidecar 专属隔离项目中创建带 `qy-zh-title-worker` 标签的临时会话，后台完成后自动读取输出并立即调用 `DeleteConversation` 彻底删除，工作区与磁盘零残留，且三重防递归隔离；
+  - 历史批量转换支持 12 条/次打包单次请求润色，显著提升批处理速度与语境一致性；若内置模型超时或异常，自动无缝降级至免 Key 双源翻译；
+  - 侧边栏设置浮层升级为三档引擎切换：**内置模型（默认） / 免 Key 直译 / 自定义 API**。
+
+---
+
 ## [v1.4.0] - 2026-12-31
 
 ### 新增 (Added)

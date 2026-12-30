@@ -2241,7 +2241,7 @@ function initEvents() {
 // ---------------------------------------------------------------------------
 const zhTitleUiState = {
   status: null,
-  selectedProvider: 'free',
+  selectedProvider: 'antigravity',
   clearApiKeyPending: false,
   scannedCandidates: [],
 };
@@ -2265,15 +2265,17 @@ const LLM_PRESETS = {
 };
 
 function setZhProviderUI(provider) {
-  zhTitleUiState.selectedProvider = provider === 'llm' ? 'llm' : 'free';
+  zhTitleUiState.selectedProvider = ['antigravity', 'free', 'llm'].includes(provider) ? provider : 'antigravity';
   const seg = $('zh-provider-segment');
   if (seg) {
     seg.querySelectorAll('.zh-seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.provider === zhTitleUiState.selectedProvider);
     });
   }
+  const agSection = $('zh-antigravity-section');
   const freeHint = $('zh-free-hint');
   const llmSection = $('zh-llm-section');
+  if (agSection) agSection.style.display = zhTitleUiState.selectedProvider === 'antigravity' ? 'flex' : 'none';
   if (freeHint) freeHint.style.display = zhTitleUiState.selectedProvider === 'free' ? 'block' : 'none';
   if (llmSection) llmSection.style.display = zhTitleUiState.selectedProvider === 'llm' ? 'flex' : 'none';
 }
@@ -2314,7 +2316,12 @@ function renderZhStatus(status) {
   const enabledToggle = $('zh-enabled-toggle');
   if (enabledToggle) enabledToggle.checked = enabled;
 
-  setZhProviderUI(status.config?.provider || 'free');
+  setZhProviderUI(status.config?.provider || 'antigravity');
+
+  const agModelEl = $('zh-ag-model');
+  if (agModelEl) {
+    agModelEl.value = status.config?.antigravityModel === 'flash' ? 'flash' : 'flash_lite';
+  }
 
   const cjkOnlyToggle = $('zh-cjk-only-toggle');
   if (cjkOnlyToggle) cjkOnlyToggle.checked = Boolean(status.config?.onlyWhenSummaryHasCjk);
@@ -2508,6 +2515,7 @@ function collectZhConfigFromForm() {
   return {
     enabled: Boolean($('zh-enabled-toggle')?.checked),
     provider: zhTitleUiState.selectedProvider,
+    antigravityModel: $('zh-ag-model')?.value === 'flash' ? 'flash' : 'flash_lite',
     onlyWhenSummaryHasCjk: Boolean($('zh-cjk-only-toggle')?.checked),
     protectedTerms,
     llm: {
@@ -2654,8 +2662,8 @@ function initZhTitleUI() {
       const res = await callApi('/api/zh-title/test', {
         method: 'POST',
         body: {
-          text: 'Antigravity Recent Release Notes',
-          summary: '看看 Antigravity 最近的更新日志',
+          text: 'Dungeon Record Deletion Logic',
+          summary: '目前最后一条记录不能删除，删除时要求删除整条打本记录。',
           config: collectZhConfigFromForm(),
         },
       });

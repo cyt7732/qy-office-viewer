@@ -44,9 +44,12 @@
   - 精准路径校验：当目标文件不存在时不再静默替换，而是明确提示并展示同目录相似候选供用户主动点击打开。
 - **按需加载与安全加固**：按文档类型懒加载离线渲染库；Windows 原生打开/剪贴板采用 PowerShell `-EncodedCommand` 参数安全唤起、文件定位直调 `explorer.exe` 原字面参数，macOS/Linux 采用无 shell 数组传参；静态/文件接口带扩展名白名单校验。
 
-### 4. 自动中文会话标题（v1.4.0 新增）
-- **零侵入原生 Sidecar 实时监听**：复用同一 Sidecar 进程，基于 `fs.watch` 监听本地 `annotations/*.pbtxt`，自动识别顶层主会话的纯英文标题并直调本地 `ConversationService/UpdateConversation` 改为中文——零聊天尾巴、零主模型额度消耗、零额外常驻进程。
-- **免 Key 开箱即用 + 可选轻模型润色**：默认使用 Google Translate GTX（自动降级 MyMemory）并内置专有名词占位保护（避免将 `Antigravity` 等词误译）；可在侧边栏顶栏右上角设置抽屉中切换 OpenAI 兼容（DeepSeek / 本地 Ollama 等）或 Google Gemini 轻模型结合用户首句语境润色，失败自动回退免 Key 翻译。
+### 4. 自动中文会话标题（v1.4.0+ 新增）
+- **零侵入原生 Sidecar 实时监听**：复用同一 Sidecar 进程，基于 `fs.watch` 监听本地 `annotations/*.pbtxt`，自动识别顶层主会话的纯英文标题并直调本地 `ConversationService/UpdateConversation` 改为中文——零聊天尾巴、零主模型打扰、零额外常驻进程。
+- **三档引擎自由切换（默认免配 Key 直调 Antigravity 内置轻模型）**：
+  - **内置模型（默认推荐）**：直接调用本机已登录的 Antigravity `flash_lite` / `flash` 轻模型，结合用户首句语境润色地道中文标题；在隔离项目内隐身执行、跑完即删零残留，批量支持 12 条/次打包，异常自动降级免 Key 翻译；
+  - **免 Key 直译**：Google Translate GTX 优先（自动降级 MyMemory）+ 专有名词保护，0 额度消耗；
+  - **自定义 API**：可选接 DeepSeek / Google Gemini / 本地 Ollama 等外部模型。
 - **历史批量整理与单条撤销**：支持在面板抽屉中一键扫描并批量转换历史英文会话标题，所有转换均保留原标题记录，支持随时单条还原且不再覆盖用户手动重命名。
 
 ---
@@ -126,6 +129,7 @@ qy-office-viewer/
 
 | 版本 | 发布日期 | 核心亮点 |
 | :--- | :--- | :--- |
+| **[v1.4.1](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.1)** | 2026-12-31 | 自动中文会话标题默认直调 Antigravity 内置轻模型（`flash_lite`/`flash`），免配外部 API Key、结合首句语境润色、隐身执行跑完即删零残留，并支持 12 条/次打包批改 |
 | **[v1.4.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.4.0)** | 2026-12-31 | 集成事件驱动「自动中文会话标题」Sidecar 服务（免 Key 双源自动降级 + 专有词保护 + 可选轻模型语境润色 + 面板设置抽屉与历史批量转换/单条还原） |
 | **[v1.3.0](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.3.0)** | 2026-12-03 | 新增伪 `.docx` 魔数探测与 LibreOffice PDF 兜底转换、宿主 `iframe` 复用通信协议、Excel 有效区裁剪与 2000 行懒加载展开及 PDF 多页尺寸异步校准 |
 | **[v1.2.2](https://github.com/cyt7732/qy-office-viewer/releases/tag/v1.2.2)** | 2026-11-23 | 补齐 macOS（访达高亮、UTF-8 `pbcopy`）与 Linux（D-Bus `FileManager1` 文件高亮回退链、Wayland/X11 剪贴板防挂起）跨平台能力，新增 `sync.sh` 与三端部署文档 |

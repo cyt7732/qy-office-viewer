@@ -1069,6 +1069,10 @@ section.docx > article {
   border: 1px solid var(--border-color);
 }
 
+.zh-segmented-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
 .zh-seg-btn {
   border: none;
   border-radius: 6px;
